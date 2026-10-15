@@ -39,12 +39,18 @@ func testConfig() *config.Config {
 
 func newTestRunner(t *testing.T, cfg *config.Config) (*Runner, *hub.Subscriber) {
 	t.Helper()
+	return newLoggedRunner(t, cfg, quiet)
+}
+
+// newLoggedRunner is newTestRunner with the Runner logging to log.
+func newLoggedRunner(t *testing.T, cfg *config.Config, log *slog.Logger) (*Runner, *hub.Subscriber) {
+	t.Helper()
 	rs, err := rules.Compile(cfg.Rules)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := hub.New(hub.Options{BufferSize: 8, MaxAge: time.Minute, QueueSize: 32, Logger: quiet})
-	r := New(cfg, rs, h, quiet)
+	r := New(cfg, rs, h, log)
 	t.Cleanup(r.resetWindows) // stops the decode goroutines of any open session
 	sub, _ := h.Subscribe("", hub.Filter{})
 	return r, sub
@@ -196,6 +202,35 @@ func TestGuildDeleteAndUnsupportedSocketNeedUser(t *testing.T) {
 	r2.machine.Tick()
 	if s := r2.machine.Snapshot(); s.Guilds["111"].State != status.NeedsUser || s.Guilds["111"].Reason != "unsupported_gateway" {
 		t.Fatalf("after unsupported socket: %+v", s.Guilds["111"])
+	}
+}
+
+// A socket URL that does not parse comes back from the gateway package as a
+// *url.Error quoting the whole URL, token included. Nothing from the URL may
+// reach the log, while an unsupported encoding is still named there.
+func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
+	var logs bytes.Buffer
+	r, _ := newLoggedRunner(t, testConfig(), slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	r.register(r.guilds["111"], win)
+	r.WebSocketCreated(win, "ws1", "wss://gateway.discord.gg/x%zz?encoding=json&v=9&compress=zlib-stream&token=LEAK-SOCK")
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State != status.NeedsUser || s.Guilds["111"].Reason != "unsupported_gateway" {
+		t.Fatalf("after an unparsable gateway socket URL: %+v", s.Guilds["111"])
+	}
+	out := logs.String()
+	for _, part := range []string{"LEAK-SOCK", "%zz", "gateway.discord.gg/x"} {
+		if strings.Contains(out, part) {
+			t.Fatalf("log contains %q from the socket URL:\n%s", part, out)
+		}
+	}
+	if !strings.Contains(out, errSocketURL.Error()) {
+		t.Fatalf("log does not report the unparsable socket URL:\n%s", out)
+	}
+
+	r.WebSocketCreated(win, "ws2", "wss://gateway.discord.gg/?encoding=etf&v=9&compress=zlib-stream")
+	if out := logs.String(); !strings.Contains(out, `unsupported encoding \"etf\"`) {
+		t.Fatalf("log does not name the unsupported encoding:\n%s", out)
 	}
 }
 
