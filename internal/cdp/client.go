@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -47,7 +48,8 @@ type incoming struct {
 
 // Client is one connection to Chrome's browser-level debugging endpoint.
 // Events must be drained continuously by a goroutine that never blocks on
-// Call, or responses stall behind undelivered events.
+// Call, or responses stall behind undelivered events. Close is safe even
+// when events are not drained.
 type Client struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
@@ -57,8 +59,10 @@ type Client struct {
 	pending map[int64]chan incoming
 	err     error
 
-	events chan Event
-	closed chan struct{}
+	events    chan Event
+	done      chan struct{}
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
 // BrowserWebSocketURL asks a debugging endpoint (http://127.0.0.1:port) for
@@ -95,6 +99,7 @@ func Dial(ctx context.Context, wsURL string) (*Client, error) {
 		conn:    conn,
 		pending: map[int64]chan incoming{},
 		events:  make(chan Event, 4096),
+		done:    make(chan struct{}),
 		closed:  make(chan struct{}),
 	}
 	go c.readLoop()
@@ -154,8 +159,9 @@ func (c *Client) Call(ctx context.Context, sessionID, method string, params, res
 	}
 }
 
-// Close ends the connection.
+// Close ends the connection. It does not wait for Events to be drained.
 func (c *Client) Close() error {
+	c.closeOnce.Do(func() { close(c.done) })
 	err := c.conn.Close()
 	<-c.closed
 	return err
@@ -173,13 +179,7 @@ func (c *Client) readLoop() {
 	for {
 		var m incoming
 		if err := c.conn.ReadJSON(&m); err != nil {
-			c.mu.Lock()
-			c.err = fmt.Errorf("cdp: connection closed: %w", err)
-			for id, ch := range c.pending {
-				close(ch)
-				delete(c.pending, id)
-			}
-			c.mu.Unlock()
+			c.fail(err)
 			return
 		}
 		if m.ID != 0 {
@@ -192,6 +192,23 @@ func (c *Client) readLoop() {
 			}
 			continue
 		}
-		c.events <- Event{SessionID: m.SessionID, Method: m.Method, Params: m.Params}
+		select {
+		case c.events <- Event{SessionID: m.SessionID, Method: m.Method, Params: m.Params}:
+		case <-c.done:
+			// Close was called while the events buffer was full.
+			c.fail(net.ErrClosed)
+			return
+		}
+	}
+}
+
+// fail records why the connection ended and releases every pending Call.
+func (c *Client) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = fmt.Errorf("cdp: connection closed: %w", err)
+	for id, ch := range c.pending {
+		close(ch)
+		delete(c.pending, id)
 	}
 }

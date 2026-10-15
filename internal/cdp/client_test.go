@@ -134,6 +134,57 @@ func TestEventsCarrySessionID(t *testing.T) {
 	}
 }
 
+func TestCloseWithUndrainedEvents(t *testing.T) {
+	const flood = 5000 // more than the 4096-event buffer
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		for i := 0; i < flood; i++ {
+			if err := c.WriteJSON(map[string]any{"method": "Network.dataReceived", "params": map[string]int{"n": i}}); err != nil {
+				return
+			}
+		}
+		// Hold the connection open until the client closes it.
+		c.ReadMessage()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait until the buffer is full so readLoop is blocked delivering an event.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(c.events) < cap(c.events) {
+		if time.Now().After(deadline) {
+			t.Fatalf("events buffer reached %d of %d", len(c.events), cap(c.events))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked with undrained events")
+	}
+	if c.Err() == nil {
+		t.Fatal("Err() = nil after Close")
+	}
+}
+
 func asError(err error, target **Error) bool {
 	e, ok := err.(*Error)
 	if ok {
