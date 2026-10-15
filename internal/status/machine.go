@@ -81,6 +81,9 @@ type Snapshot struct {
 
 // Machine is safe for concurrent use.
 type Machine struct {
+	// tickMu serializes Tick, including its callback, so transitions are
+	// delivered in order. Inputs and Snapshot take only mu.
+	tickMu       sync.Mutex
 	mu           sync.Mutex
 	now          func() time.Time
 	onTransition func(event.Status)
@@ -183,9 +186,12 @@ func (m *Machine) ChromeUp()   { m.mu.Lock(); m.chromeDown = false; m.mu.Unlock(
 // phases of its recovery, and only becomes OK after raw OK has held for
 // degradedHold / needsUserHold.
 //
-// The transition callback runs after the lock is released, so it may call
-// Snapshot or any input method.
+// Calls to Tick are serialized, so transitions are delivered in order. The
+// transition callback runs after the state lock is released, so it may call
+// Snapshot or any input method, but not Tick.
 func (m *Machine) Tick() []string {
+	m.tickMu.Lock()
+	defer m.tickMu.Unlock()
 	m.mu.Lock()
 	reload, transition := m.tick()
 	m.mu.Unlock()
