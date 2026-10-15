@@ -81,6 +81,19 @@ func runInstallAgent(args []string) error {
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
+	// launchd creates a missing log file with a mode from its default umask,
+	// so create both now as 0600. Chmod also tightens files an
+	// earlier install left, since O_CREATE keeps an existing file's mode and
+	// its contents.
+	for _, name := range []string{"stdout.log", "stderr.log"} {
+		f, err := os.OpenFile(filepath.Join(logDir, name), os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(f.Chmod(0o600), f.Close()); err != nil {
+			return err
+		}
+	}
 	out := filepath.Join(home, "Library", "LaunchAgents", "com.discord-watch.plist")
 	if err := writePlist(out, binary, cfgAbs, logDir); err != nil {
 		return err

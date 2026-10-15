@@ -6,7 +6,7 @@ It watches the Discord web client running in a dedicated Chrome profile and is r
 Use this software at your own risk. Discord may restrict or revoke access
 to its services at its discretion, including as a result of using it.
 
-Requirements: macOS (for the launchd agent), Go 1.27 or later, and Google Chrome (default location `/Applications/Google Chrome.app`; set `browser.chromePath` otherwise).
+Requirements: macOS (for the launchd agent), Go 1.27 or later, and Google Chrome (default location `/Applications/Google Chrome.app`; otherwise set `browser.chromePath` to the executable inside the app bundle, as in step 4).
 
 ## Setup (macOS)
 
@@ -32,6 +32,8 @@ Requirements: macOS (for the launchd agent), Go 1.27 or later, and Google Chrome
    To copy an ID, turn on Developer Mode (Discord settings → Advanced), then right-click the server or channel → Copy Server ID or Copy Channel ID.
    - Keep `browser.profileDir` and `log.eventsFile` absolute or starting with `~/`, and `browser.chromePath` absolute (it gets no `~` expansion).
      Relative paths resolve against the directory the process starts in, which under launchd is not this repository.
+   - `browser.chromePath` names the executable inside the app bundle, such as the default `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, never the `.app` itself.
+     `run` cannot start a `.app` path, so it exits and launchd retries every 10 s; `install-agent` does not catch this.
    - Keep `api.listen` on `127.0.0.1`, `localhost` or `[::1]`: requests to any other loopback address are refused with 403.
      The examples here assume the default, `127.0.0.1:7777`.
 5. **Try it in the foreground**, with `curl` in a second terminal:
@@ -60,14 +62,15 @@ The agent runs `discord-watch run --config <absolute path>` with `RunAtLoad`, `K
 - The plist records the absolute path of the binary you ran `install-agent` from, so run it from the installed binary, never through `go run` (that binary is deleted when it exits).
 - A relative `--config` path is resolved against the current directory.
   Leave a `~` path unquoted so the shell expands it.
-- Logs go to `~/.local/share/discord-watch/logs/`: `stderr.log` holds the JSON log, `stdout.log` anything printed.
-  The directory is owner-only and the files are never rotated.
-  The agent runs without `--debug`, which would log message content.
+- Logs go to `~/.local/share/discord-watch/logs/`: `stderr.log` holds the JSON log at info level and above (the agent runs without `--debug`), `stdout.log` anything printed.
+  `install-agent` creates the directory owner-only and both files with mode `0600`.
+  The files are never rotated: to empty one, truncate it (`: > stderr.log`) rather than delete it, because launchd recreates a missing file with its default mode (running `install-agent` again restores `0600`).
 
 | To | Run |
 |---|---|
 | Restart, for example after editing the config or rebuilding the binary in place | `launchctl kickstart -k gui/$(id -u)/com.discord-watch` |
-| Stop and unload | `launchctl bootout gui/$(id -u)/com.discord-watch` |
+| Stop and unload until the next login | `launchctl bootout gui/$(id -u)/com.discord-watch` |
+| Uninstall | `bootout` as above, then delete `~/Library/LaunchAgents/com.discord-watch.plist` |
 | Point it at another binary or config | `install-agent` again, then `bootout` and `bootstrap` |
 | See its state and last exit | `launchctl print gui/$(id -u)/com.discord-watch` |
 
@@ -121,7 +124,7 @@ A frame that cannot be written within 10 s (a client that has stopped reading) e
 
 **Replay.** With a `Last-Event-ID` from the current boot, the events after it that are still buffered (the last `api.replayBufferSize`, default 200) and younger than `api.replayMaxAge` (default 60 s) are sent first, oldest first, filtered by `rules` like live events.
 Replayed message events carry `"replayed": true`, and `replayed` in the first status frame counts the events replayed.
-`gap: true` means some events may have been lost: the ID is not from this boot, or events fell out of the buffer or aged past `replayMaxAge`.
+`gap: true` means some events may have been lost: the ID is not from this boot, events fell out of the buffer or aged past `replayMaxAge`, or more than 240 were due, of which only the newest 240 are replayed.
 Replay never survives a restart: each start has a new `bootId` and an empty buffer, so a `bootId` different from the last one you saw means the service restarted.
 Without `Last-Event-ID` nothing is replayed and `gap` is false.
 
@@ -141,9 +144,9 @@ Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it i
 | `author` | `{id, name, bot}` |
 | `content`, `contentText` | Raw Discord markup, and the same with role, user and channel mentions replaced by names |
 | `embeds` | `[{title, url, description, fields: [{name, value}], footer}]` |
-| `components` | Link buttons, flattened: `[{label, url}]` |
+| `components` | Link buttons with an http(s) URL, flattened: `[{label, url}]` |
 | `attachments` | `[{filename, url, contentType}]` |
-| `links` | Every URL from the content, embeds, buttons and attachments, deduplicated in first-seen order |
+| `links` | Every http(s) URL from the content, embeds, buttons and attachments, deduplicated in first-seen order; other schemes are dropped |
 | `mentions` | `{roles: [{id, name}], everyone}` |
 | `referencedMessage` | `{messageId, content}` of the message replied to, or `null` |
 | `matchedRules` | Names of the config rules that matched |
@@ -159,7 +162,7 @@ JSON, `200` when `state` is `ok` and `503` otherwise, with the same body either 
 |---|---|
 | `schema`, `bootId` | As in events |
 | `state`, `since`, `reasons` | Overall state, when it was entered, and why it is not `ok`, as `[{guildId, reason}]` |
-| `guilds` | Per guild ID: `{state, reason, lastFrame, lastHeartbeatAck}` |
+| `guilds` | Per guild ID: `{state, reason, lastFrame, lastHeartbeatAck}`, without `reason` when there is none |
 | `channels` | Channels observed since this process started: `{lastMessageId, lastMessageAt}`; `lastMessageAt` is capture receipt time, not Discord creation time |
 | `latencyMsRecent` | The last 20 `latencyMs` values |
 | `subscribers` | Connected `/events` clients |
