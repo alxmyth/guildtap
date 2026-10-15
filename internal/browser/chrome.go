@@ -135,7 +135,9 @@ func Launch(ctx context.Context, o Options) (*Chrome, error) {
 	}
 	// Any DevToolsActivePort still here is stale (checkProfileFree found
 	// nothing answering on it). Removing it means the file read after start
-	// can only have been written by the Chrome launched below.
+	// can only have been written by the Chrome launched below. If the probe
+	// merely timed out on a slow live Chrome, removal fails safe: our Chrome
+	// hands off to it and exits 0, which Launch reports as ErrProfileInUse.
 	if err := os.Remove(filepath.Join(o.ProfileDir, portFileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("browser: remove stale %s: %w", portFileName, err)
 	}
@@ -210,10 +212,14 @@ func (c *Chrome) verifyPortFile(ctx context.Context, profileDir string, port int
 		b, err := os.ReadFile(filepath.Join(profileDir, portFileName))
 		if err == nil {
 			first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-			if strings.TrimSpace(first) == strconv.Itoa(port) {
+			first = strings.TrimSpace(first)
+			if first == strconv.Itoa(port) {
 				return nil
 			}
-			return fmt.Errorf("browser: %s names port %q, want %d: the debugger on that port is not this Chrome", portFileName, strings.TrimSpace(first), port)
+			// An empty file is one Chrome has created but not yet written.
+			if first != "" {
+				return fmt.Errorf("browser: %s names port %q, want %d: the debugger on that port is not this Chrome", portFileName, first, port)
+			}
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("browser: chrome did not write %s within 5s", portFileName)

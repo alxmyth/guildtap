@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,11 @@ func TestMain(m *testing.M) {
 //   - ignore-term: serve, ignoring SIGTERM
 //   - wrong-port-file: serve, but write a DevToolsActivePort naming another port
 func runFakeChrome(mode string, args []string) {
+	// Lifetime cap: a fake orphaned by a crashed test run exits on its own.
+	go func() {
+		time.Sleep(time.Minute)
+		os.Exit(4)
+	}()
 	var port, dir string
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "--remote-debugging-port="); ok {
@@ -514,7 +520,8 @@ func TestCloseKillsAfterTimeout(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	d := time.Since(start)
-	if d < killTimeout || d > 5*time.Second {
+	// On Windows Close kills at once, with no SIGTERM grace period.
+	if (runtime.GOOS != "windows" && d < killTimeout) || d > 5*time.Second {
 		t.Fatalf("Close took %s, want just over killTimeout %s", d, killTimeout)
 	}
 	select {
