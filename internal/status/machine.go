@@ -51,6 +51,9 @@ type guild struct {
 	lastACK    time.Time
 	degraded   string // reason, "" when not degraded
 	needsUser  string // reason, "" when clear
+	// pendingNeedsUser remembers a trigger until a Tick reports it, so a
+	// trigger cleared before the next Tick still starts the hold.
+	pendingNeedsUser string
 
 	reported   GuildState
 	reason     string
@@ -84,11 +87,12 @@ type Machine struct {
 	chromeDown   bool
 	overall      Overall
 	since        time.Time
+	reasons      []event.Reason
 	allReconnect time.Time
 }
 
 func New(guildIDs []string, now func() time.Time, onTransition func(event.Status)) *Machine {
-	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now()}
+	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now(), reasons: []event.Reason{}}
 	for _, id := range guildIDs {
 		m.guilds[id] = &guild{id: id, reported: Connecting}
 		m.ids = append(m.ids, id)
@@ -120,10 +124,23 @@ func (m *Machine) Ready(id string) {
 	})
 }
 
-func (m *Machine) Frame(id string, at time.Time) { m.with(id, func(g *guild) { g.lastFrame = at }) }
+// Frame records a gateway frame; an out-of-order older timestamp never moves
+// the liveness clock backwards.
+func (m *Machine) Frame(id string, at time.Time) {
+	m.with(id, func(g *guild) {
+		if at.After(g.lastFrame) {
+			g.lastFrame = at
+		}
+	})
+}
 
 func (m *Machine) HeartbeatACK(id string, at time.Time) {
-	m.with(id, func(g *guild) { g.lastACK, g.lastFrame = at, at })
+	m.with(id, func(g *guild) {
+		g.lastACK = at
+		if at.After(g.lastFrame) {
+			g.lastFrame = at
+		}
+	})
 }
 
 // SubscriptionLost: a passive update arrived for a watched guild.
@@ -144,7 +161,9 @@ func (m *Machine) degrade(id, reason string) {
 	})
 }
 
-func (m *Machine) NeedsUser(id, reason string) { m.with(id, func(g *guild) { g.needsUser = reason }) }
+func (m *Machine) NeedsUser(id, reason string) {
+	m.with(id, func(g *guild) { g.needsUser, g.pendingNeedsUser = reason, reason })
+}
 
 // UserTriggerCleared: the challenge is gone; a fresh READY is still required.
 func (m *Machine) UserTriggerCleared(id string) {
@@ -161,9 +180,20 @@ func (m *Machine) ChromeUp()   { m.mu.Lock(); m.chromeDown = false; m.mu.Unlock(
 // Degraded or NeedsUser it stays so through the Connecting/Reconnecting
 // phases of its recovery, and only becomes OK after raw OK has held for
 // degradedHold / needsUserHold.
-func (m *Machine) Tick() (reload []string) {
+//
+// The transition callback runs after the lock is released, so it may call
+// Snapshot or any input method.
+func (m *Machine) Tick() []string {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	reload, transition := m.tick()
+	m.mu.Unlock()
+	if transition != nil && m.onTransition != nil {
+		m.onTransition(*transition)
+	}
+	return reload
+}
+
+func (m *Machine) tick() (reload []string, transition *event.Status) {
 	now := m.now()
 	allReconnecting := len(m.ids) > 0
 	for _, id := range m.ids {
@@ -176,6 +206,11 @@ func (m *Machine) Tick() (reload []string) {
 			// reloadCooldown.
 			g.ready = false
 			g.reloadDue = now
+		}
+		if g.pendingNeedsUser != "" {
+			g.reported, g.reason = NeedsUser, g.pendingNeedsUser
+			g.pendingNeedsUser = ""
+			g.rawOKSince = time.Time{}
 		}
 		held := g.reported == Degraded || g.reported == NeedsUser
 		if raw != OKGuild {
@@ -213,8 +248,7 @@ func (m *Machine) Tick() (reload []string) {
 	} else {
 		m.allReconnect = time.Time{}
 	}
-	m.evaluateOverall(now)
-	return reload
+	return reload, m.evaluateOverall(now)
 }
 
 func (g *guild) raw(now time.Time) (GuildState, string) {
@@ -236,23 +270,23 @@ func (g *guild) raw(now time.Time) (GuildState, string) {
 	return OKGuild, ""
 }
 
-func (m *Machine) evaluateOverall(now time.Time) {
+// evaluateOverall stores the overall state and its reasons, and returns the
+// transition to emit, or nil when the overall state is unchanged.
+func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	next, reasons := m.computeOverall(now)
+	m.reasons = reasons
 	if next == m.overall {
-		return
+		return nil
 	}
 	prev := m.overall
 	m.overall, m.since = next, now
-	if m.onTransition != nil {
-		m.onTransition(event.Status{
-			Schema: event.Schema, Type: "status", At: now,
-			State: string(next), Previous: string(prev), Reasons: reasons, Since: now,
-		})
+	return &event.Status{
+		Schema: event.Schema, Type: "status", At: now,
+		State: string(next), Previous: string(prev), Reasons: append([]event.Reason(nil), reasons...), Since: now,
 	}
 }
 
-// computeOverall is pure: Tick maintains m.allReconnect, so Snapshot can
-// call this without advancing any timer.
+// computeOverall is pure; Tick maintains m.allReconnect.
 func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 	reasons := []event.Reason{}
 	if m.chromeDown {
@@ -286,11 +320,12 @@ func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 	return OK, reasons
 }
 
-// Snapshot is a consistent copy for /health.
+// Snapshot is a consistent copy for /health: Overall, Since and Reasons all
+// come from the last Tick.
 func (m *Machine) Snapshot() Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, reasons := m.computeOverall(m.now())
+	reasons := append([]event.Reason{}, m.reasons...)
 	s := Snapshot{Overall: m.overall, Since: m.since, Reasons: reasons, Guilds: map[string]GuildSnapshot{}}
 	for id, g := range m.guilds {
 		s.Guilds[id] = GuildSnapshot{State: g.reported, Reason: g.reason, SocketOpen: g.socketOpen, LastFrame: g.lastFrame, LastHeartbeatACK: g.lastACK}

@@ -157,6 +157,80 @@ func TestNeedsUserHoldAndRetrigger(t *testing.T) {
 	}
 }
 
+func TestNeedsUserClearedBeforeTickStillHolds(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.NeedsUser("g1", "captcha")
+	h.m.UserTriggerCleared("g1")
+	h.m.Ready("g1")
+	h.m.Tick()
+	if h.overall() != NeedsUser || h.guild("g1") != NeedsUser {
+		t.Fatalf("trigger cleared before Tick was skipped: overall=%s guild=%s", h.overall(), h.guild("g1"))
+	}
+	for i := 0; i < 59; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if h.overall() != NeedsUser {
+		t.Fatalf("60s hold not applied: %s", h.overall())
+	}
+	h.m.Frame("g1", h.now)
+	h.advance(2 * time.Second)
+	if h.overall() != OK {
+		t.Fatalf("after 60s stable: %s", h.overall())
+	}
+}
+
+func TestStaleFrameDoesNotRewindLiveness(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.advance(60 * time.Second)
+	h.m.Frame("g1", h.now)
+	h.m.Frame("g1", h.now.Add(-time.Minute))
+	h.m.HeartbeatACK("g1", h.now.Add(-time.Minute))
+	if r := h.advance(60 * time.Second); len(r) != 0 || h.overall() != OK {
+		t.Fatalf("stale frame rewound liveness; reloads=%v overall=%s", r, h.overall())
+	}
+}
+
+func TestSnapshotReasonsMatchLastTick(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.ChromeDown()
+	if s := h.m.Snapshot(); s.Overall != OK || len(s.Reasons) != 0 {
+		t.Fatalf("snapshot ran ahead of Tick: %+v", s)
+	}
+	h.m.Tick()
+	if s := h.m.Snapshot(); s.Overall != Down || len(s.Reasons) != 1 || s.Reasons[0].Reason != "chrome unreachable" {
+		t.Fatalf("snapshot after Tick: %+v", s)
+	}
+}
+
+func TestTransitionCallbackMayReenter(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var m *Machine
+	var seen []Overall
+	m = New([]string{"g1"}, func() time.Time { return now }, func(s event.Status) {
+		seen = append(seen, m.Snapshot().Overall)
+		m.Frame("g1", now)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.SocketOpened("g1")
+		m.Ready("g1")
+		m.Tick()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("transition callback deadlocked")
+	}
+	if len(seen) != 1 || seen[0] != OK {
+		t.Fatalf("callback saw %v", seen)
+	}
+}
+
 func TestDownConditions(t *testing.T) {
 	h := newHarness(t, "g1", "g2")
 	h.up("g1")
