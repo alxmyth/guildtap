@@ -12,13 +12,17 @@ type Window struct {
 	TargetID  string
 	SessionID string
 	Label     string // caller's identifier, e.g. the guild ID
-	mainFrame string // set from the first main-frame Page.frameNavigated
+	mainFrame string // the target ID at open, then each main-frame Page.frameNavigated
 }
 
 // OpenWindow creates a new top-level window at url. Only Network (with
 // small buffers, since enabling it otherwise retains every response body,
 // and maxPostDataSize 0 so login form bodies are never delivered) and Page
 // are enabled.
+//
+// Run must already be consuming events: the CDP client stops delivering
+// command responses once its event buffer fills, so opening windows without
+// a running Run can stall.
 func (c *Chrome) OpenWindow(ctx context.Context, label, url string) (*Window, error) {
 	return c.open(ctx, label, url, true)
 }
@@ -51,7 +55,9 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 		closeTarget()
 		return nil, fmt.Errorf("browser: attach: %w", err)
 	}
-	w := &Window{TargetID: created.TargetID, SessionID: attached.SessionID, Label: label}
+	// A page target's main frame ID equals its target ID, so history-API
+	// navigations are recognised even before the first Page.frameNavigated.
+	w := &Window{TargetID: created.TargetID, SessionID: attached.SessionID, Label: label, mainFrame: created.TargetID}
 	c.mu.Lock()
 	c.windows[w.SessionID] = w
 	c.mu.Unlock()

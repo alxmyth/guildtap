@@ -25,13 +25,17 @@ type Sink interface {
 	// navigations the Discord SPA uses for /login and /verify.
 	Navigated(w *Window, url string)
 	// RequestSent reports the URL of every request; headers are never read.
+	// URLs may carry tokens in their query string: never log them.
 	RequestSent(w *Window, url string)
 	// WindowLost reports that the page was discarded (Memory Saver), crashed
-	// or closed. The window is already unregistered; reopen it.
+	// or closed. The window is already unregistered; reopen it. A crashed
+	// window is also closed (best effort) so no dead "Aw, Snap" page lingers.
 	WindowLost(w *Window)
 }
 
-// Run routes CDP events to sink until ctx ends or the connection drops.
+// Run routes CDP events to sink until ctx ends or the connection drops. It
+// must be running before any window is opened: the CDP client stops
+// delivering command responses once its event buffer fills.
 func (c *Chrome) Run(ctx context.Context, sink Sink) error {
 	for {
 		select {
@@ -169,7 +173,17 @@ func (c *Chrome) routeBrowser(ev cdp.Event, sink Sink) {
 		}
 	}
 	c.mu.Unlock()
-	if lost != nil {
-		sink.WindowLost(lost)
+	if lost == nil {
+		return
+	}
+	sink.WindowLost(lost)
+	if ev.Method == "Target.targetCrashed" {
+		// In a goroutine: route runs on the Run goroutine, which must keep
+		// draining events for the response to arrive.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = c.client.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": lost.TargetID}, nil)
+		}()
 	}
 }

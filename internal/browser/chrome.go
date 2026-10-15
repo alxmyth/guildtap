@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,7 +68,14 @@ var (
 	// second Chrome launched on the same profile hands its arguments to the
 	// first and exits 0, which would otherwise look like an instant crash.
 	ErrProfileInUse = errors.New("browser: profile is in use by another Chrome")
+	// ErrPortInUse means something already listens on the debug port, so
+	// connecting to it could attach to a browser this process did not start.
+	ErrPortInUse = errors.New("browser: debug port is already in use")
 )
+
+// killTimeout is how long Close waits after SIGTERM before killing Chrome.
+// A variable so tests can shorten it.
+var killTimeout = 10 * time.Second
 
 // Chrome is a launched browser and its CDP connection.
 type Chrome struct {
@@ -78,10 +88,12 @@ type Chrome struct {
 	windows map[string]*Window // by session ID
 }
 
+const portFileName = "DevToolsActivePort"
+
 // checkProfileFree reports ErrProfileInUse when the profile's
 // DevToolsActivePort names a port that still answers /json/version.
 func checkProfileFree(ctx context.Context, profileDir string) error {
-	b, err := os.ReadFile(filepath.Join(profileDir, "DevToolsActivePort"))
+	b, err := os.ReadFile(filepath.Join(profileDir, portFileName))
 	if err != nil {
 		return nil // no file: no running Chrome on this profile
 	}
@@ -94,7 +106,20 @@ func checkProfileFree(ctx context.Context, profileDir string) error {
 	return nil // stale file from an earlier run
 }
 
-// Launch starts Chrome and connects to its debug port.
+// checkPortFree reports ErrPortInUse when anything accepts connections on
+// the debug port.
+func checkPortFree(port int) error {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	if err != nil {
+		return nil
+	}
+	conn.Close()
+	return fmt.Errorf("%w (port %d)", ErrPortInUse, port)
+}
+
+// Launch starts Chrome and connects to its debug port. It refuses to start
+// when the profile or the port is already taken, and checks after start that
+// the browser answering on the port is the one it launched.
 func Launch(ctx context.Context, o Options) (*Chrome, error) {
 	if o.ChromePath == "" {
 		o.ChromePath = DefaultChromePath()
@@ -104,6 +129,15 @@ func Launch(ctx context.Context, o Options) (*Chrome, error) {
 	}
 	if err := checkProfileFree(ctx, o.ProfileDir); err != nil {
 		return nil, err
+	}
+	if err := checkPortFree(o.DebugPort); err != nil {
+		return nil, err
+	}
+	// Any DevToolsActivePort still here is stale (checkProfileFree found
+	// nothing answering on it). Removing it means the file read after start
+	// can only have been written by the Chrome launched below.
+	if err := os.Remove(filepath.Join(o.ProfileDir, portFileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("browser: remove stale %s: %w", portFileName, err)
 	}
 	cmd := exec.Command(o.ChromePath, launchArgs(o)...)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
@@ -115,16 +149,21 @@ func Launch(ctx context.Context, o Options) (*Chrome, error) {
 		c.exitErr = cmd.Wait()
 		close(c.exited)
 	}()
-	base := fmt.Sprintf("http://127.0.0.1:%d", o.DebugPort)
-	wsURL, err := waitForDebugger(ctx, base, c.exited)
-	if err != nil {
-		cmd.Process.Kill()
+	fail := func(err error) (*Chrome, error) {
+		_ = cmd.Process.Kill()
+		<-c.exited
 		return nil, err
+	}
+	wsURL, err := c.waitForDebugger(ctx, fmt.Sprintf("http://127.0.0.1:%d", o.DebugPort))
+	if err != nil {
+		return fail(err)
+	}
+	if err := c.verifyPortFile(ctx, o.ProfileDir, o.DebugPort); err != nil {
+		return fail(err)
 	}
 	client, err := cdp.Dial(ctx, wsURL)
 	if err != nil {
-		cmd.Process.Kill()
-		return nil, err
+		return fail(err)
 	}
 	c.client = client
 	// Needed for Target.targetCrashed; detachedFromTarget arrives regardless.
@@ -135,21 +174,56 @@ func Launch(ctx context.Context, o Options) (*Chrome, error) {
 	return c, nil
 }
 
-func waitForDebugger(ctx context.Context, base string, exited <-chan struct{}) (string, error) {
+func (c *Chrome) waitForDebugger(ctx context.Context, base string) (string, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		if wsURL, err := cdp.BrowserWebSocketURL(ctx, base); err == nil {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		wsURL, err := cdp.BrowserWebSocketURL(probe, base)
+		cancel()
+		if err == nil {
 			return wsURL, nil
 		}
 		select {
-		case <-exited:
-			return "", errors.New("browser: chrome exited before its debug port came up (is the profile already open in another Chrome?)")
+		case <-c.exited:
+			if c.exitErr == nil {
+				// Exit status 0 is how a second Chrome hands its arguments
+				// to one already running on the profile.
+				return "", fmt.Errorf("%w: chrome exited with status 0 before its debug port came up", ErrProfileInUse)
+			}
+			return "", fmt.Errorf("browser: chrome exited before its debug port came up: %v", c.exitErr)
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
 			return "", errors.New("browser: debug port did not come up within 30s")
+		}
+	}
+}
+
+// verifyPortFile waits for the profile's DevToolsActivePort and checks that
+// it names port, proving the debugger on port belongs to the Chrome running
+// this profile rather than to some other process.
+func (c *Chrome) verifyPortFile(ctx context.Context, profileDir string, port int) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, err := os.ReadFile(filepath.Join(profileDir, portFileName))
+		if err == nil {
+			first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+			if strings.TrimSpace(first) == strconv.Itoa(port) {
+				return nil
+			}
+			return fmt.Errorf("browser: %s names port %q, want %d: the debugger on that port is not this Chrome", portFileName, strings.TrimSpace(first), port)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("browser: chrome did not write %s within 5s", portFileName)
+		}
+		select {
+		case <-c.exited:
+			return fmt.Errorf("browser: chrome exited before writing %s: %v", portFileName, c.exitErr)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
@@ -166,8 +240,8 @@ func (c *Chrome) ExitErr() error {
 	}
 }
 
-// Close disconnects and asks Chrome to quit, killing it after 10s. It
-// returns immediately when Chrome has already exited.
+// Close disconnects and asks Chrome to quit, killing it after killTimeout.
+// It returns once the process has exited, immediately when it already has.
 func (c *Chrome) Close() error {
 	if c.client != nil {
 		c.client.Close()
@@ -177,14 +251,17 @@ func (c *Chrome) Close() error {
 		return nil
 	default:
 	}
-	if runtime.GOOS == "windows" {
-		return c.cmd.Process.Kill()
+	if runtime.GOOS != "windows" {
+		_ = c.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-c.exited:
+			return nil
+		case <-time.After(killTimeout):
+		}
 	}
-	_ = c.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-c.exited:
-		return nil
-	case <-time.After(10 * time.Second):
-		return c.cmd.Process.Kill()
+	if err := c.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
 	}
+	<-c.exited
+	return nil
 }

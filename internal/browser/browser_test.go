@@ -5,14 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +23,58 @@ import (
 
 	"discord-watch/internal/cdp"
 )
+
+// fakeChromeEnv, when set, makes the test binary act as a fake Chrome (see
+// runFakeChrome) so Launch and Close can be tested without a real browser.
+const fakeChromeEnv = "DISCORD_WATCH_FAKE_CHROME"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(fakeChromeEnv); mode != "" {
+		runFakeChrome(mode, os.Args[1:])
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// runFakeChrome imitates Chrome as Launch sees it. Modes:
+//   - exit0: exit 0 at once, as a Chrome handing off to a running one does
+//   - serve: write DevToolsActivePort and serve the debug port until SIGTERM
+//   - ignore-term: serve, ignoring SIGTERM
+//   - wrong-port-file: serve, but write a DevToolsActivePort naming another port
+func runFakeChrome(mode string, args []string) {
+	var port, dir string
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "--remote-debugging-port="); ok {
+			port = v
+		}
+		if v, ok := strings.CutPrefix(a, "--user-data-dir="); ok {
+			dir = v
+		}
+	}
+	filePort := port
+	switch mode {
+	case "exit0":
+		return
+	case "serve":
+	case "ignore-term":
+		signal.Ignore(syscall.SIGTERM)
+	case "wrong-port-file":
+		filePort = "1"
+	default:
+		fmt.Fprintf(os.Stderr, "fake chrome: unknown mode %q\n", mode)
+		os.Exit(2)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake chrome:", err)
+		os.Exit(3)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(filePort+"\n/devtools/browser/fake\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "fake chrome:", err)
+		os.Exit(3)
+	}
+	http.Serve(ln, cdpHandler(&recorder{}, ""))
+}
 
 func TestLaunchArgs(t *testing.T) {
 	args := launchArgs(Options{ProfileDir: "/p", DebugPort: 9223})
@@ -129,10 +184,52 @@ func TestRoute(t *testing.T) {
 	}
 }
 
+// TestRouteSPANavigationBeforeFrameNavigated checks that a history-API
+// navigation is reported even when no Page.frameNavigated has arrived yet,
+// as for a window opened (mainFrame = target ID) after its page loaded.
+func TestRouteSPANavigationBeforeFrameNavigated(t *testing.T) {
+	w := &Window{SessionID: "s2", TargetID: "t2", Label: "g2", mainFrame: "t2"}
+	c := &Chrome{windows: map[string]*Window{"s2": w}}
+	sink := &recSink{}
+	c.route(ev("s2", "Page.navigatedWithinDocument", map[string]any{"frameId": "t2", "url": "https://discord.com/login"}), sink)
+	c.route(ev("s2", "Page.navigatedWithinDocument", map[string]any{"frameId": "child", "url": "https://hcaptcha.com/x"}), sink)
+	if !slices.Equal(sink.navigated, []string{"https://discord.com/login"}) {
+		t.Errorf("navigated = %v", sink.navigated)
+	}
+}
+
+// TestRouteCrashClosesTarget checks that a crashed window is reported once
+// and its dead page closed.
+func TestRouteCrashClosesTarget(t *testing.T) {
+	client, rec := fakeChrome(t, "")
+	w := &Window{SessionID: "s1", TargetID: "t1", Label: "g1", mainFrame: "t1"}
+	c := &Chrome{client: client, windows: map[string]*Window{"s1": w}}
+	sink := &recSink{}
+	c.route(ev("", "Target.targetCrashed", map[string]any{"targetId": "t1", "status": "crashed", "errorCode": 1}), sink)
+	if !slices.Equal(sink.lost, []string{"g1"}) {
+		t.Errorf("lost = %v", sink.lost)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		calls := rec.snapshot()
+		if len(calls) > 0 {
+			if calls[0].method != "Target.closeTarget" || calls[0].params["targetId"] != "t1" {
+				t.Fatalf("call = %+v, want Target.closeTarget for t1", calls[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no Target.closeTarget sent for the crashed window")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // call is one CDP command the fake Chrome received.
 type call struct {
-	method string
-	params map[string]any
+	method    string
+	sessionID string
+	params    map[string]any
 }
 
 // recorder collects the fake's calls; the server goroutine writes and the
@@ -154,20 +251,19 @@ func (r *recorder) snapshot() []call {
 	return slices.Clone(r.calls)
 }
 
-func (r *recorder) methods() []string {
+func methods(calls []call) []string {
 	var m []string
-	for _, c := range r.snapshot() {
+	for _, c := range calls {
 		m = append(m, c.method)
 	}
 	return m
 }
 
-// fakeChrome serves a CDP endpoint that records every command and answers
-// failMethod with a protocol error.
-func fakeChrome(t *testing.T, failMethod string) (*cdp.Client, *recorder) {
-	t.Helper()
-	rec := &recorder{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// cdpHandler serves /json/version and a CDP WebSocket that records every
+// command and answers failMethod with a protocol error. It never touches
+// testing.T: tests assert on the recorder from their own goroutine.
+func cdpHandler(rec *recorder, failMethod string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/json/version" {
 			json.NewEncoder(w).Encode(map[string]string{"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/x"})
 			return
@@ -187,7 +283,7 @@ func fakeChrome(t *testing.T, failMethod string) (*cdp.Client, *recorder) {
 			if c.ReadJSON(&req) != nil {
 				return
 			}
-			rec.add(call{req.Method, req.Params})
+			rec.add(call{req.Method, req.SessionID, req.Params})
 			if req.Method == failMethod {
 				c.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID,
 					"error": map[string]any{"code": -32000, "message": "injected failure"}})
@@ -196,25 +292,22 @@ func fakeChrome(t *testing.T, failMethod string) (*cdp.Client, *recorder) {
 			res := map[string]any{}
 			switch req.Method {
 			case "Target.createTarget":
-				if req.Params["newWindow"] != true {
-					t.Errorf("createTarget newWindow = %v", req.Params["newWindow"])
-				}
 				res["targetId"] = "t1"
 			case "Target.attachToTarget":
-				if req.Params["flatten"] != true {
-					t.Errorf("attachToTarget flatten = %v", req.Params["flatten"])
-				}
 				res["sessionId"] = "s1"
-			case "Network.enable":
-				if req.Params["maxPostDataSize"] != float64(0) || req.SessionID != "s1" {
-					t.Errorf("Network.enable params = %v session = %q", req.Params, req.SessionID)
-				}
 			case "Page.navigate":
 				res["frameId"] = "f1"
 			}
 			c.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": res})
 		}
-	}))
+	})
+}
+
+// fakeChrome serves cdpHandler and returns a client connected to it.
+func fakeChrome(t *testing.T, failMethod string) (*cdp.Client, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	srv := httptest.NewServer(cdpHandler(rec, failMethod))
 	t.Cleanup(srv.Close)
 	ctx := context.Background()
 	wsURL, err := cdp.BrowserWebSocketURL(ctx, srv.URL)
@@ -239,12 +332,28 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if w.mainFrame != "t1" {
+		t.Errorf("mainFrame = %q, want the target ID t1", w.mainFrame)
+	}
 	if err := c.Navigate(ctx, w, "https://discord.com/channels/1/2"); err != nil {
 		t.Fatal(err)
 	}
+	calls := rec.snapshot()
 	want := []string{"Target.createTarget", "Target.attachToTarget", "Network.enable", "Page.enable", "Page.navigate"}
-	if got := rec.methods(); !slices.Equal(got, want) {
+	if got := methods(calls); !slices.Equal(got, want) {
 		t.Fatalf("methods = %v, want %v", got, want)
+	}
+	if calls[0].params["newWindow"] != true {
+		t.Errorf("createTarget params = %v, want newWindow true", calls[0].params)
+	}
+	if calls[1].params["flatten"] != true || calls[1].params["targetId"] != "t1" {
+		t.Errorf("attachToTarget params = %v, want flatten true, targetId t1", calls[1].params)
+	}
+	if calls[2].params["maxPostDataSize"] != float64(0) || calls[2].sessionID != "s1" {
+		t.Errorf("Network.enable params = %v session = %q", calls[2].params, calls[2].sessionID)
+	}
+	if calls[3].sessionID != "s1" {
+		t.Errorf("Page.enable session = %q", calls[3].sessionID)
 	}
 }
 
@@ -266,11 +375,7 @@ func TestOpenWindowClosesTargetOnFailure(t *testing.T) {
 				t.Fatal("OpenWindow succeeded despite injected failure")
 			}
 			calls := rec.snapshot()
-			var got []string
-			for _, cl := range calls {
-				got = append(got, cl.method)
-			}
-			if !slices.Equal(got, tc.want) {
+			if got := methods(calls); !slices.Equal(got, tc.want) {
 				t.Fatalf("methods = %v, want %v", got, tc.want)
 			}
 			if last := calls[len(calls)-1]; last.params["targetId"] != "t1" {
@@ -301,6 +406,121 @@ func TestProfileInUseGuard(t *testing.T) {
 	}
 	if err := checkProfileFree(context.Background(), t.TempDir()); err != nil {
 		t.Fatalf("fresh profile: %v", err)
+	}
+}
+
+// freePort returns a port nothing is listening on (at the time of the call).
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// launchFake launches the test binary as a fake Chrome in mode.
+func launchFake(t *testing.T, mode string) (*Chrome, error) {
+	t.Helper()
+	t.Setenv(fakeChromeEnv, mode)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := Launch(ctx, Options{ChromePath: os.Args[0], ProfileDir: t.TempDir(), DebugPort: freePort(t)})
+	if c != nil {
+		t.Cleanup(func() { c.cmd.Process.Kill() })
+	}
+	return c, err
+}
+
+func TestLaunchFake(t *testing.T) {
+	c, err := launchFake(t, "serve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Close took %s on a Chrome that honours SIGTERM", d)
+	}
+	select {
+	case <-c.Exited():
+	default:
+		t.Fatal("Close returned before the process exited")
+	}
+}
+
+func TestLaunchExitBeforeDebugPort(t *testing.T) {
+	if _, err := launchFake(t, "exit0"); !errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("err = %v, want ErrProfileInUse", err)
+	}
+}
+
+func TestLaunchWrongPortFile(t *testing.T) {
+	_, err := launchFake(t, "wrong-port-file")
+	if err == nil || !strings.Contains(err.Error(), "not this Chrome") {
+		t.Fatalf("err = %v, want a DevToolsActivePort mismatch", err)
+	}
+}
+
+func TestLaunchPortInUse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv(fakeChromeEnv, "serve")
+	_, err = Launch(context.Background(), Options{ChromePath: os.Args[0], ProfileDir: t.TempDir(), DebugPort: ln.Addr().(*net.TCPAddr).Port})
+	if !errors.Is(err, ErrPortInUse) {
+		t.Fatalf("err = %v, want ErrPortInUse", err)
+	}
+}
+
+func TestLaunchBadPath(t *testing.T) {
+	_, err := Launch(context.Background(), Options{ChromePath: "/nonexistent/chrome", ProfileDir: t.TempDir(), DebugPort: freePort(t)})
+	if !errors.Is(err, ErrStart) {
+		t.Fatalf("err = %v, want ErrStart", err)
+	}
+}
+
+func TestCloseAfterExit(t *testing.T) {
+	c, err := launchFake(t, "serve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.cmd.Process.Kill()
+	<-c.Exited()
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Close took %s on an exited Chrome", d)
+	}
+}
+
+func TestCloseKillsAfterTimeout(t *testing.T) {
+	old := killTimeout
+	killTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { killTimeout = old })
+	c, err := launchFake(t, "ignore-term")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	d := time.Since(start)
+	if d < killTimeout || d > 5*time.Second {
+		t.Fatalf("Close took %s, want just over killTimeout %s", d, killTimeout)
+	}
+	select {
+	case <-c.Exited():
+	default:
+		t.Fatal("Close returned before the process exited")
 	}
 }
 
