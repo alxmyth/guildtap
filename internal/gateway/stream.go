@@ -37,6 +37,10 @@ type Stream struct {
 	pr   *io.PipeReader
 	out  chan Payload
 	done chan struct{}
+	// quit is closed by Close so a decoder blocked on a full out channel
+	// (consumer stopped draining Payloads) can exit.
+	quit      chan struct{}
+	closeOnce sync.Once
 
 	mu      sync.Mutex
 	err     error
@@ -51,7 +55,13 @@ func NewStream(comp Compression) (*Stream, error) {
 		return nil, fmt.Errorf("gateway: unsupported compression %q", string(comp))
 	}
 	pr, pw := io.Pipe()
-	s := &Stream{pr: pr, pw: pw, out: make(chan Payload, 256), done: make(chan struct{})}
+	s := &Stream{
+		pr:   pr,
+		pw:   pw,
+		out:  make(chan Payload, 256),
+		done: make(chan struct{}),
+		quit: make(chan struct{}),
+	}
 	go s.run(comp)
 	return s, nil
 }
@@ -82,14 +92,18 @@ func (s *Stream) Err() error {
 	return s.err
 }
 
-// Close stops the decoder. Safe to call more than once. A Close is a
-// normal end: Err stays nil even though the decompressor sees a truncated
-// stream.
+// Close stops the decoder, even if Payloads is not being drained. Safe to
+// call more than once. A Close is a normal end: it always returns nil and
+// does not itself set Err, even though the decompressor sees a truncated
+// stream. A decode error that happened before Close remains visible via Err.
 func (s *Stream) Close() error {
-	s.mu.Lock()
-	s.closing = true
-	s.mu.Unlock()
-	s.pw.Close()
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closing = true
+		s.mu.Unlock()
+		close(s.quit)
+		s.pw.Close()
+	})
 	<-s.done
 	return nil
 }
@@ -132,7 +146,11 @@ func (s *Stream) run(comp Compression) {
 			s.fail(fmt.Errorf("gateway: decode %s stream: %w", comp, err))
 			return
 		}
-		s.out <- p
+		select {
+		case s.out <- p:
+		case <-s.quit:
+			return
+		}
 	}
 }
 

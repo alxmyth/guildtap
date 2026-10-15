@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func TestParseSocketURL(t *testing.T) {
 				return
 			}
 			if c.errText != "" {
-				if err == nil || !contains(err.Error(), c.errText) {
+				if err == nil || !strings.Contains(err.Error(), c.errText) {
 					t.Fatalf("err = %v, want containing %q", err, c.errText)
 				}
 				return
@@ -44,17 +45,4 @@ func TestParseSocketURL(t *testing.T) {
 			}
 		})
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

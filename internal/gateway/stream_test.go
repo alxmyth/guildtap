@@ -127,6 +127,55 @@ func TestStreamCloseIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestStreamCloseWithUndrainedPayloads(t *testing.T) {
+	s, err := NewStream(CompressionZlib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads := make([]string, 300)
+	for i := range payloads {
+		payloads[i] = samplePayloads[3]
+	}
+	msgs := zlibMessages(t, payloads)
+	// Push blocks once the decoder is stuck on a full Payloads buffer, so it
+	// runs in its own goroutine; Close must unblock both it and the decoder.
+	pushDone := make(chan struct{})
+	go func() {
+		defer close(pushDone)
+		for _, m := range msgs {
+			if s.Push(m) != nil {
+				return
+			}
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(s.Payloads()) < cap(s.out) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(s.Payloads()) < cap(s.out) {
+		t.Fatalf("buffer did not fill: %d of %d", len(s.Payloads()), cap(s.out))
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close hung with an undrained Payloads buffer")
+	}
+	select {
+	case <-pushDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Push stayed blocked after Close")
+	}
+	if err := s.Err(); err != nil {
+		t.Fatalf("Err after Close = %v, want nil", err)
+	}
+}
+
 func TestStreamDecodesDispatchFields(t *testing.T) {
 	s, err := NewStream(CompressionZlib)
 	if err != nil {
