@@ -15,6 +15,10 @@ var commands = map[string]func(args []string) error{
 		fmt.Println("discord-watch " + version)
 		return nil
 	},
+	"login":         runLogin,
+	"spike":         runSpike,
+	"run":           runRun,
+	"install-agent": runInstallAgent,
 }
 
 func usage() {
