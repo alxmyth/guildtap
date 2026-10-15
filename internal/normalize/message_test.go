@@ -3,6 +3,7 @@ package normalize
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,65 @@ func TestMessageMinimal(t *testing.T) {
 	}
 	if err := json.Unmarshal(b, &head); err != nil || head.Schema != 1 || head.Type != "message" {
 		t.Errorf("marshalled header = %+v (%v)", head, err)
+	}
+	for _, want := range []string{`"embeds":[]`, `"links":[]`, `"matchedRules":[]`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("marshalled minimal event lacks %s: %s", want, b)
+		}
+	}
+}
+
+func TestMessageRejectsNonHTTPLinks(t *testing.T) {
+	raw := `{
+	  "id": "1290000000000000000", "channel_id": "222",
+	  "embeds": [{"url": "javascript:alert(1)"}, {"url": "ftp://evil"}, {"url": "https://ok.example/"}],
+	  "components": [{"type": 1, "components": [
+	    {"type": 2, "style": 5, "label": "js", "url": "javascript:alert(1)"},
+	    {"type": 2, "style": 5, "label": "ftp", "url": "ftp://evil"}
+	  ]}],
+	  "attachments": [
+	    {"filename": "a", "url": "javascript:alert(1)"},
+	    {"filename": "b", "url": "ftp://evil"}
+	  ]
+	}`
+	e, err := Message(json.RawMessage(raw), time.Now(), fakeNames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Links, []string{"https://ok.example/"}) {
+		t.Errorf("links = %v", e.Links)
+	}
+	if len(e.Components) != 0 {
+		t.Errorf("components = %+v", e.Components)
+	}
+}
+
+func TestMessageTrimsTrailingPunctuation(t *testing.T) {
+	raw := `{"id":"1290000000000000000","channel_id":"222","content":"see https://x.com/a. or https://y.com/b! or https://z.com/q? ok"}`
+	e, err := Message(json.RawMessage(raw), time.Now(), fakeNames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"https://x.com/a", "https://y.com/b", "https://z.com/q"}
+	if !slices.Equal(e.Links, want) {
+		t.Errorf("links = %v, want %v", e.Links, want)
+	}
+}
+
+func TestRenderMentions(t *testing.T) {
+	users := map[string]string{"42": "Sam"}
+	cases := []struct{ in, want string }{
+		{"<@!42> hi", "@Sam hi"},
+		{"<@42>", "@Sam"},
+		{"<@!43> unknown", "<@!43> unknown"},
+		{"<@43>", "<@43>"},
+		{"<#999>", "<#999>"},
+		{"<#333>", "#general"},
+		{"<@&<@&555>>", "<@&@Site Watch>"},
+	}
+	for _, c := range cases {
+		if got := renderMentions(c.in, fakeNames{}, users); got != c.want {
+			t.Errorf("renderMentions(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

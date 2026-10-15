@@ -13,6 +13,7 @@ import (
 )
 
 // Names resolves IDs to display names; unknown IDs yield "".
+// Implementations must be safe for concurrent use.
 type Names interface {
 	Guild(id string) string
 	Channel(id string) string
@@ -110,17 +111,17 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Eve
 		MatchedRules: []string{},
 	}
 
-	var links linkSet
+	links := linkSet{list: []string{}}
 	links.addAll(m.Content)
 	for _, raw := range m.Embeds {
 		em := event.Embed{Title: raw.Title, URL: raw.URL, Description: raw.Description, Fields: []event.Field{}, Footer: raw.Footer.Text}
+		links.add(raw.URL)
+		links.addAll(raw.Description)
 		for _, f := range raw.Fields {
 			em.Fields = append(em.Fields, event.Field{Name: f.Name, Value: f.Value})
 			links.addAll(f.Value)
 		}
 		e.Embeds = append(e.Embeds, em)
-		links.add(raw.URL)
-		links.addAll(raw.Description)
 	}
 	for _, c := range m.Components {
 		collectLinks(c, &e.Components)
@@ -132,9 +133,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Eve
 		e.Attachments = append(e.Attachments, event.Attachment{Filename: a.Filename, URL: a.URL, ContentType: a.ContentType})
 		links.add(a.URL)
 	}
-	if links.list != nil {
-		e.Links = links.list // keep the empty (non-nil) slice when no URLs
-	}
+	e.Links = links.list
 	for _, id := range m.MentionRoles {
 		e.Mentions.Roles = append(e.Mentions.Roles, event.Ref{ID: id, Name: names.Role(id)})
 	}
@@ -174,14 +173,22 @@ func renderMentions(content string, names Names, users map[string]string) string
 	})
 }
 
-// collectLinks appends link-style buttons (type 2 with a URL) at any depth.
+// collectLinks appends link-style buttons (type 2 with an http(s) URL) at any
+// depth.
 func collectLinks(c rawComponent, out *[]event.Link) {
-	if c.Type == 2 && c.URL != "" {
+	if c.Type == 2 && isHTTP(c.URL) {
 		*out = append(*out, event.Link{Label: c.Label, URL: c.URL})
 	}
 	for _, child := range c.Components {
 		collectLinks(child, out)
 	}
+}
+
+// isHTTP reports whether u uses the http or https scheme; other schemes
+// (javascript:, ftp:, …) are never passed on to consumers.
+func isHTTP(u string) bool {
+	lower := strings.ToLower(u)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 type linkSet struct {
@@ -190,12 +197,11 @@ type linkSet struct {
 }
 
 func (l *linkSet) add(u string) {
-	if u == "" {
+	if !isHTTP(u) {
 		return
 	}
 	if l.seen == nil {
 		l.seen = map[string]bool{}
-		l.list = []string{}
 	}
 	if !l.seen[u] {
 		l.seen[u] = true
@@ -205,6 +211,6 @@ func (l *linkSet) add(u string) {
 
 func (l *linkSet) addAll(text string) {
 	for _, u := range urlRe.FindAllString(text, -1) {
-		l.add(strings.TrimRight(u, ".,"))
+		l.add(strings.TrimRight(u, ".,!?;:"))
 	}
 }
