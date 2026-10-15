@@ -47,6 +47,7 @@ type spikeWindow struct {
 	lastACK   time.Time
 	lastFrame time.Time
 	types     map[string]int
+	lost      bool // set by WindowLost: the next summary is the window's last
 }
 
 type jsonlWriter struct {
@@ -123,6 +124,43 @@ func dispatchEvidence(label string, d gateway.Dispatch) (rec map[string]any, lin
 	}
 }
 
+// summarize prints and writes the window's summary of the last minute, then
+// resets its counters. It reports false once the window is lost: that
+// summary, covering the frames before the loss, is the window's last.
+func (w *spikeWindow) summarize(now time.Time) (keep bool) {
+	w.mu.Lock()
+	rec, line := summaryEvidence(w.label, w.frames, w.types, w.lastFrame, w.lastACK, now)
+	w.frames, w.types = 0, map[string]int{}
+	lost := w.lost
+	w.mu.Unlock()
+	fmt.Println(line)
+	w.out.write(rec)
+	return !lost
+}
+
+// summaryEvidence builds the record and the printed line for one window's
+// per-minute summary.
+func summaryEvidence(label string, frames int, types map[string]int, lastFrame, lastACK, now time.Time) (rec map[string]any, line string) {
+	frameAge, frameAgo := age(lastFrame, now)
+	ackAge, ackAgo := age(lastACK, now)
+	rec = map[string]any{"window": label, "event": "summary", "frames": frames,
+		"lastFrameAgeS": frameAge, "lastAckAgeS": ackAge, "types": types}
+	return rec, fmt.Sprintf("[%s] summary: frames=%d lastFrame=%s lastACK=%s types=%v",
+		label, frames, frameAgo, ackAgo, types)
+}
+
+// age returns how long before now t was, in seconds for the record and as
+// text for the printed line. A zero t means nothing has arrived yet: its age
+// is null and printed as "never", not the 292 years (the largest Duration)
+// that time.Since reports for a zero time.
+func age(t, now time.Time) (seconds any, text string) {
+	if t.IsZero() {
+		return nil, "never"
+	}
+	d := now.Sub(t)
+	return d.Seconds(), d.Round(time.Second).String() + " ago"
+}
+
 func (w *spikeWindow) OnHeartbeatACK(at time.Time) { w.mu.Lock(); w.lastACK = at; w.mu.Unlock() }
 func (w *spikeWindow) OnFrame(at time.Time)        { w.mu.Lock(); w.frames++; w.lastFrame = at; w.mu.Unlock() }
 func (w *spikeWindow) OnSocketOpened(id string, comp gateway.Compression) {
@@ -141,10 +179,20 @@ func (w *spikeWindow) OnDecodeError(id string, err error) {
 	fmt.Printf("[%s] !! decode error on %s: %v\n", w.label, id, err)
 	w.out.write(map[string]any{"window": w.label, "event": "decode_error", "requestId": id, "error": err.Error()})
 }
+
+// OnUnsupportedSocket records why a socket cannot be decoded. A socket URL
+// that does not parse arrives as a *url.Error, which quotes the whole URL,
+// query string included, so only the fact that it did not parse is kept. The
+// other errors name only the unsupported encoding or compression.
 func (w *spikeWindow) OnUnsupportedSocket(id string, err error) {
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		err = errSocketURL
+	}
 	fmt.Printf("[%s] !! unsupported gateway socket %s: %v\n", w.label, id, err)
 	w.out.write(map[string]any{"window": w.label, "event": "unsupported_socket", "requestId": id, "error": err.Error()})
 }
+
+var errSocketURL = errors.New("socket URL does not parse")
 
 // spikeSink fans browser events out to the right window's session.
 type spikeSink struct {
@@ -187,19 +235,21 @@ func (s *spikeSink) WebSocketFrameSent(w *browser.Window, id string, opcode int,
 // token, so only the gateway op is decoded, then the guild IDs of an op 37
 // (guild subscription); nothing else in a sent payload is read or kept.
 // Heartbeats get an empty line: recorded, not printed. ok is false for
-// binary frames and for text without a numeric op.
+// binary frames and for text without a numeric op: an op that is missing,
+// null or not a number.
 func sentFrameEvidence(label string, opcode int, payload []byte) (rec map[string]any, line string, ok bool) {
 	if opcode != 1 {
 		return nil, "", false
 	}
 	var head struct {
-		Op int `json:"op"`
+		Op *int `json:"op"` // a pointer, so a missing op is not read as op 0
 	}
-	if json.Unmarshal(payload, &head) != nil {
+	if json.Unmarshal(payload, &head) != nil || head.Op == nil {
 		return nil, "", false
 	}
-	rec = map[string]any{"window": label, "event": "frame_sent", "op": head.Op}
-	switch head.Op {
+	op := *head.Op
+	rec = map[string]any{"window": label, "event": "frame_sent", "op": op}
+	switch op {
 	case 1: // heartbeat: recorded as throttling evidence, not printed
 	case 2:
 		line = fmt.Sprintf("[%s] sent IDENTIFY (op 2)", label)
@@ -216,7 +266,7 @@ func sentFrameEvidence(label string, opcode int, payload []byte) (rec map[string
 		rec["guilds"] = guilds
 		line = fmt.Sprintf("[%s] sent guild subscription (op 37) for %v", label, guilds)
 	default:
-		line = fmt.Sprintf("[%s] sent op %d", label, head.Op)
+		line = fmt.Sprintf("[%s] sent op %d", label, op)
 	}
 	return rec, line, true
 }
@@ -238,6 +288,12 @@ func (s *spikeSink) WindowLost(w *browser.Window) {
 	// goroutine, which would deadlock on any handler that takes s.mu.
 	if sw != nil {
 		sw.session.Close()
+		// Marked only once Close has returned and no handler can still
+		// count, so the window's last summary holds every frame before the
+		// loss.
+		sw.mu.Lock()
+		sw.lost = true
+		sw.mu.Unlock()
 	}
 }
 
@@ -254,8 +310,22 @@ func (s *spikeSink) closeSessions() {
 }
 
 func (s *spikeSink) Navigated(w *browser.Window, pageURL string) {
-	fmt.Printf("[%s] navigated: %s\n", w.Label, pageURL)
-	s.out.write(map[string]any{"window": w.Label, "event": "navigated", "url": pageURL})
+	rec, line := navigationEvidence(w.Label, pageURL)
+	fmt.Println(line)
+	s.out.write(rec)
+}
+
+// navigationEvidence builds the record and the printed line for a main-frame
+// navigation. The query string and fragment are dropped, as hcaptchaEvidence
+// drops them: Discord's verify, password-reset and OAuth flows put tokens
+// there. The scheme is kept, so about:blank and Chrome's error pages stay
+// recognisable.
+func navigationEvidence(label, pageURL string) (rec map[string]any, line string) {
+	if i := strings.IndexAny(pageURL, "?#"); i >= 0 {
+		pageURL = pageURL[:i]
+	}
+	rec = map[string]any{"window": label, "event": "navigated", "url": pageURL}
+	return rec, fmt.Sprintf("[%s] navigated: %s", label, pageURL)
 }
 
 func (s *spikeSink) RequestSent(w *browser.Window, rawURL string) {
@@ -305,6 +375,9 @@ func runSpike(args []string) error {
 			return nil
 		}
 		return err
+	}
+	if *profile == "" {
+		return errNoProfile
 	}
 	if len(windows) == 0 {
 		return errors.New("at least one --window GUILD_ID/CHANNEL_ID is required")
@@ -390,17 +463,16 @@ func runSpike(args []string) error {
 		case <-c.Exited():
 			return fmt.Errorf("chrome exited: %v", c.ExitErr())
 		case <-ticker.C:
+			// A lost window drops out after its last summary, rather than
+			// reporting zero frames until the spike ends.
+			now := time.Now()
+			kept := all[:0]
 			for _, sw := range all {
-				sw.mu.Lock()
-				fmt.Printf("[%s] summary: frames=%d lastFrame=%s ago lastACK=%s ago types=%v\n",
-					sw.label, sw.frames, time.Since(sw.lastFrame).Round(time.Second),
-					time.Since(sw.lastACK).Round(time.Second), sw.types)
-				out.write(map[string]any{"window": sw.label, "event": "summary", "frames": sw.frames,
-					"lastFrameAgeS": time.Since(sw.lastFrame).Seconds(), "lastAckAgeS": time.Since(sw.lastACK).Seconds(), "types": sw.types})
-				sw.frames = 0
-				sw.types = map[string]int{}
-				sw.mu.Unlock()
+				if sw.summarize(now) {
+					kept = append(kept, sw)
+				}
 			}
+			all = kept
 		}
 	}
 }

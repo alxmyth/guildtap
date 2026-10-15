@@ -13,10 +13,19 @@ import (
 	"discord-watch/internal/browser"
 )
 
+// defaultProfileDir is the --profile default of login and spike. It is empty
+// when the home directory is unknown, and both commands then refuse to start
+// with errNoProfile: falling back to a path relative to the working
+// directory would silently create a second profile.
 func defaultProfileDir() string {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
 	return filepath.Join(home, ".local", "share", "discord-watch", "chrome-profile")
 }
+
+var errNoProfile = errors.New("no Chrome profile directory: pass --profile (the default needs a home directory)")
 
 // loginSink discards every event. login observes nothing, but Run must still
 // drain events or Chrome's command responses stall behind them.
@@ -43,6 +52,9 @@ func runLogin(args []string) error {
 		}
 		return err
 	}
+	if *profile == "" {
+		return errNoProfile
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -50,8 +62,19 @@ func runLogin(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	go c.Run(ctx, loginSink{})
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		// Unlike spike, an error is not reported: Run also ends with one
+		// when Chrome exits, which is how a login normally ends.
+		_ = c.Run(ctx, loginSink{})
+	}()
+	// As in spike: stop routing events before quitting Chrome.
+	defer func() {
+		stop()
+		<-runDone
+		c.Close()
+	}()
 	if _, err := c.OpenWindow(ctx, "login", "https://discord.com/login"); err != nil {
 		return err
 	}
