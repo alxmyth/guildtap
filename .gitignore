@@ -1,0 +1,12 @@
+# Build output
+/bin/
+/dist/
+
+# Local config and runtime data
+discord-watch.yaml
+*.jsonl
+.worktrees/
+
+# Tooling
+.DS_Store
+*.local.json
