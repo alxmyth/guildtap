@@ -1,0 +1,197 @@
+package status
+
+import (
+	"testing"
+	"time"
+
+	"discord-watch/internal/event"
+)
+
+type harness struct {
+	t     *testing.T
+	m     *Machine
+	now   time.Time
+	trans []event.Status
+}
+
+func newHarness(t *testing.T, guilds ...string) *harness {
+	h := &harness{t: t, now: time.Unix(1_700_000_000, 0)}
+	h.m = New(guilds, func() time.Time { return h.now }, func(s event.Status) { h.trans = append(h.trans, s) })
+	return h
+}
+
+// advance moves time forward in 1s ticks so holds and timeouts fire.
+func (h *harness) advance(d time.Duration) (reloads []string) {
+	for end := h.now.Add(d); h.now.Before(end); {
+		h.now = h.now.Add(time.Second)
+		reloads = append(reloads, h.m.Tick()...)
+	}
+	return reloads
+}
+
+func (h *harness) up(g string) {
+	h.m.SocketOpened(g)
+	h.m.Ready(g)
+	h.m.Frame(g, h.now)
+	h.m.Tick()
+}
+
+func (h *harness) overall() Overall { return h.m.Snapshot().Overall }
+
+func (h *harness) guild(g string) GuildState { return h.m.Snapshot().Guilds[g].State }
+
+func TestStartingToOK(t *testing.T) {
+	h := newHarness(t, "g1", "g2")
+	h.m.Tick()
+	if h.overall() != Starting {
+		t.Fatalf("overall = %s", h.overall())
+	}
+	h.up("g1")
+	if h.overall() != Degraded || h.guild("g2") != Connecting {
+		t.Fatalf("after one guild: overall=%s g2=%s", h.overall(), h.guild("g2"))
+	}
+	h.up("g2")
+	if h.overall() != OK {
+		t.Fatalf("overall = %s", h.overall())
+	}
+	if len(h.trans) != 2 || h.trans[0].State != string(Degraded) || h.trans[0].Previous != string(Starting) || h.trans[1].State != string(OK) {
+		t.Fatalf("transitions = %+v", h.trans)
+	}
+}
+
+func TestLivenessExpiryRequestsReload(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.advance(60 * time.Second)
+	h.m.Frame("g1", h.now)
+	if r := h.advance(60 * time.Second); len(r) != 0 || h.overall() != OK {
+		t.Fatalf("frames within 90s must keep ok; reloads=%v overall=%s", r, h.overall())
+	}
+	reloads := h.advance(100 * time.Second)
+	if h.guild("g1") != Reconnecting || h.overall() != Degraded {
+		t.Fatalf("guild=%s overall=%s", h.guild("g1"), h.overall())
+	}
+	if len(reloads) != 1 || reloads[0] != "g1" {
+		t.Fatalf("reloads = %v (want exactly one within the 30s cooldown)", reloads)
+	}
+	if r := h.advance(20 * time.Second); len(r) != 0 {
+		t.Fatalf("reload inside cooldown: %v", r)
+	}
+	if r := h.advance(15 * time.Second); len(r) != 1 {
+		t.Fatalf("reload after cooldown: %v", r)
+	}
+	h.m.Ready("g1")
+	h.m.Frame("g1", h.now)
+	h.m.Tick()
+	if h.overall() != OK {
+		t.Fatalf("reconnecting→ok needs no hold; overall=%s", h.overall())
+	}
+}
+
+func TestSubscriptionLostDegradedWithHold(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.SubscriptionLost("g1")
+	h.m.Tick()
+	if h.guild("g1") != Degraded || h.overall() != Degraded {
+		t.Fatalf("guild=%s overall=%s", h.guild("g1"), h.overall())
+	}
+	if r := h.advance(time.Second); len(r) != 0 {
+		t.Fatalf("reload before 2s: %v", r)
+	}
+	if r := h.advance(2 * time.Second); len(r) != 1 {
+		t.Fatalf("reload due after 2s: %v", r)
+	}
+	h.m.SocketOpened("g1")
+	h.m.Ready("g1")
+	for i := 0; i < 25; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if h.overall() != Degraded {
+		t.Fatalf("hold not respected: %s", h.overall())
+	}
+	for i := 0; i < 10; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if h.overall() != OK {
+		t.Fatalf("after 30s stable: %s", h.overall())
+	}
+}
+
+func TestNeedsUserHoldAndRetrigger(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.NeedsUser("g1", "captcha")
+	h.m.Tick()
+	if h.overall() != NeedsUser || h.m.Snapshot().Reasons[0].Reason != "captcha" {
+		t.Fatalf("overall=%s reasons=%+v", h.overall(), h.m.Snapshot().Reasons)
+	}
+	h.m.UserTriggerCleared("g1")
+	h.m.Frame("g1", h.now)
+	h.advance(5 * time.Second)
+	if h.overall() != NeedsUser {
+		t.Fatalf("cleared trigger without fresh READY must stay needs_user: %s", h.overall())
+	}
+	h.m.Ready("g1")
+	for i := 0; i < 30; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	h.m.NeedsUser("g1", "captcha") // failed attempt: captcha is back
+	h.m.Tick()
+	h.m.UserTriggerCleared("g1")
+	h.m.Ready("g1")
+	for i := 0; i < 59; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if h.overall() != NeedsUser {
+		t.Fatalf("hold restarted by re-trigger; overall=%s", h.overall())
+	}
+	h.m.Frame("g1", h.now)
+	h.advance(2 * time.Second)
+	if h.overall() != OK {
+		t.Fatalf("after 60s stable: %s", h.overall())
+	}
+}
+
+func TestDownConditions(t *testing.T) {
+	h := newHarness(t, "g1", "g2")
+	h.up("g1")
+	h.up("g2")
+	h.m.ChromeDown()
+	h.m.Tick()
+	if h.overall() != Down {
+		t.Fatalf("chrome down: %s", h.overall())
+	}
+	h.m.ChromeUp()
+	h.m.SocketClosed("g1")
+	h.m.SocketClosed("g2")
+	h.advance(time.Second)
+	if h.overall() != Degraded {
+		t.Fatalf("both reconnecting briefly: %s", h.overall())
+	}
+	h.advance(2 * time.Minute)
+	if h.overall() != Down {
+		t.Fatalf("all reconnecting 2min: %s", h.overall())
+	}
+	h.up("g1")
+	if h.overall() != Degraded {
+		t.Fatalf("one back: %s", h.overall())
+	}
+}
+
+func TestOneTransitionPerChange(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	n := len(h.trans)
+	for i := 0; i < 10; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if len(h.trans) != n {
+		t.Fatalf("spurious transitions: %d → %d", n, len(h.trans))
+	}
+}
