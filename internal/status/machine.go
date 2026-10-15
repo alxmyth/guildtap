@@ -51,8 +51,10 @@ type guild struct {
 	lastACK    time.Time
 	degraded   string // reason, "" when not degraded
 	needsUser  string // reason, "" when clear
-	// pendingNeedsUser remembers a trigger until a Tick reports it, so a
-	// trigger cleared before the next Tick still starts the hold.
+	// pendingDegraded and pendingNeedsUser remember a trigger until a Tick
+	// reports it, so a trigger cleared before the next Tick still starts
+	// the hold.
+	pendingDegraded  string
 	pendingNeedsUser string
 
 	reported   GuildState
@@ -154,7 +156,7 @@ func (m *Machine) DecodeError(id string) { m.degrade(id, "decode error") }
 // the flag.
 func (m *Machine) degrade(id, reason string) {
 	m.with(id, func(g *guild) {
-		g.degraded = reason
+		g.degraded, g.pendingDegraded = reason, reason
 		if g.reloadDue.IsZero() {
 			g.reloadDue = m.now().Add(degradedReload)
 		}
@@ -206,6 +208,14 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 			// reloadCooldown.
 			g.ready = false
 			g.reloadDue = now
+		}
+		if g.pendingDegraded != "" {
+			// NeedsUser outranks Degraded, so never downgrade a held NeedsUser.
+			if g.reported != NeedsUser {
+				g.reported, g.reason = Degraded, g.pendingDegraded
+				g.rawOKSince = time.Time{}
+			}
+			g.pendingDegraded = ""
 		}
 		if g.pendingNeedsUser != "" {
 			g.reported, g.reason = NeedsUser, g.pendingNeedsUser

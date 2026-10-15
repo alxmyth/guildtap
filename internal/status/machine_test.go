@@ -181,6 +181,29 @@ func TestNeedsUserClearedBeforeTickStillHolds(t *testing.T) {
 	}
 }
 
+func TestDegradedClearedBeforeTickStillHolds(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.SubscriptionLost("g1")
+	h.m.Ready("g1")
+	h.m.Tick()
+	if h.overall() != Degraded || h.guild("g1") != Degraded {
+		t.Fatalf("trigger cleared before Tick was skipped: overall=%s guild=%s", h.overall(), h.guild("g1"))
+	}
+	for i := 0; i < 29; i++ {
+		h.m.Frame("g1", h.now)
+		h.advance(time.Second)
+	}
+	if h.overall() != Degraded {
+		t.Fatalf("30s hold not applied: %s", h.overall())
+	}
+	h.m.Frame("g1", h.now)
+	h.advance(2 * time.Second)
+	if h.overall() != OK {
+		t.Fatalf("after 30s stable: %s", h.overall())
+	}
+}
+
 func TestStaleFrameDoesNotRewindLiveness(t *testing.T) {
 	h := newHarness(t, "g1")
 	h.up("g1")
