@@ -9,8 +9,7 @@ import (
 
 const version = "dev"
 
-// commands maps a subcommand name to its entry point. Later tasks add
-// spike, login, run and install-agent here.
+// commands maps a subcommand name to its entry point.
 var commands = map[string]func(args []string) error{
 	"version": func([]string) error {
 		fmt.Println("discord-watch " + version)
