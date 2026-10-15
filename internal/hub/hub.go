@@ -53,7 +53,8 @@ type ReplayInfo struct {
 
 // Subscriber receives Items on C until Unsubscribe or overflow closes it.
 type Subscriber struct {
-	C          chan Item
+	C          <-chan Item
+	ch         chan Item // the hub's send and close end of C
 	filter     map[string]bool
 	overflowed atomic.Bool
 }
@@ -94,15 +95,23 @@ func New(o Options) *Hub {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	b := make([]byte, 3)
-	rand.Read(b)
 	return &Hub{
-		bootID:    hex.EncodeToString(b),
+		bootID:    newBootID(o.Now),
 		opts:      o,
 		replayCap: max(o.QueueSize-16, 1),
 		seen:      map[string]struct{}{},
 		subs:      map[*Subscriber]struct{}{},
 	}
+}
+
+// newBootID returns 6 random hex digits, or the low 24 bits of the start
+// time in hex if the random source fails, so IDs still differ across boots.
+func newBootID(now func() time.Time) string {
+	b := make([]byte, 3)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%06x", now().UnixNano()&0xffffff)
+	}
+	return hex.EncodeToString(b)
 }
 
 // BootID identifies this process start; it prefixes every event ID.
@@ -122,6 +131,8 @@ func ParseID(id string) (bootID string, seq uint64, ok bool) {
 }
 
 // PublishMessage delivers a message event; it returns false for duplicates.
+// The caller must not modify e's slices or pointed-to values afterwards:
+// they are shared with subscribers, the replay buffer and the JSONL writer.
 func (h *Hub) PublishMessage(e event.Event) bool {
 	h.mu.Lock()
 	if _, dup := h.seen[e.MessageID]; dup {
@@ -141,6 +152,8 @@ func (h *Hub) PublishMessage(e event.Event) bool {
 }
 
 // PublishStatus delivers a status event to every subscriber.
+// The caller must not modify s's slices afterwards: they are shared with
+// subscribers, the replay buffer and the JSONL writer.
 func (h *Hub) PublishStatus(s event.Status) {
 	h.mu.Lock()
 	it := h.next()
@@ -155,7 +168,8 @@ func (h *Hub) PublishStatus(s event.Status) {
 // Subscribe registers a subscriber, replaying after lastEventID when it
 // belongs to this boot. Replayed items are queued before any live item.
 func (h *Hub) Subscribe(lastEventID string, f Filter) (*Subscriber, ReplayInfo) {
-	s := &Subscriber{C: make(chan Item, h.opts.QueueSize)}
+	ch := make(chan Item, h.opts.QueueSize)
+	s := &Subscriber{C: ch, ch: ch}
 	if len(f.Rules) > 0 {
 		s.filter = map[string]bool{}
 		for _, r := range f.Rules {
@@ -178,7 +192,7 @@ func (h *Hub) Unsubscribe(s *Subscriber) {
 	defer h.mu.Unlock()
 	if _, ok := h.subs[s]; ok {
 		delete(h.subs, s)
-		close(s.C)
+		close(s.ch)
 	}
 }
 
@@ -230,11 +244,11 @@ func (h *Hub) fanOut(it Item) {
 			continue
 		}
 		select {
-		case s.C <- it:
+		case s.ch <- it:
 		default:
 			s.overflowed.Store(true)
 			delete(h.subs, s)
-			close(s.C)
+			close(s.ch)
 			h.opts.Logger.Warn("hub: subscriber evicted (queue full)")
 		}
 	}
@@ -272,7 +286,7 @@ func (h *Hub) replay(s *Subscriber, lastEventID string) ReplayInfo {
 			e.Replayed = true
 			it.Event = &e
 		}
-		s.C <- it
+		s.ch <- it
 		info.Replayed++
 	}
 	return info
