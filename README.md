@@ -32,8 +32,8 @@ Requirements: macOS (for the launchd agent), Go 1.27 or later, and Google Chrome
    To copy an ID, turn on Developer Mode (Discord settings → Advanced), then right-click the server or channel → Copy Server ID or Copy Channel ID.
    - Keep `browser.profileDir` and `log.eventsFile` absolute or starting with `~/`, and `browser.chromePath` absolute (it gets no `~` expansion).
      Relative paths resolve against the directory the process starts in, which under launchd is not this repository.
-   - `browser.chromePath` names the executable inside the app bundle, such as the default `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, never the `.app` itself.
-     `run` cannot start a `.app` path, so it exits and launchd retries every 10 s; `install-agent` does not catch this.
+   - `browser.chromePath` names the executable inside the app bundle, such as the default `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, never the `.app` itself, which `run` cannot start.
+   - `install-agent` (step 6) refuses a config that breaks these rules, so a mistake shows up there rather than as an agent that exits at startup and restarts every 10 s.
    - Keep `api.listen` on `127.0.0.1`, `localhost` or `[::1]`: requests to any other loopback address are refused with 403.
      The examples here assume the default, `127.0.0.1:7777`.
 5. **Try it in the foreground**, with `curl` in a second terminal:
@@ -56,7 +56,7 @@ Requirements: macOS (for the launchd agent), Go 1.27 or later, and Google Chrome
 
 ## launchd agent
 
-`install-agent` checks that the config loads, then writes `~/Library/LaunchAgents/com.discord-watch.plist` from [`packaging/launchd.plist.tmpl`](packaging/launchd.plist.tmpl).
+`install-agent` checks that the config loads and follows the path rules in step 4, then writes `~/Library/LaunchAgents/com.discord-watch.plist` from [`packaging/launchd.plist.tmpl`](packaging/launchd.plist.tmpl).
 The agent runs `discord-watch run --config <absolute path>` with `RunAtLoad`, `KeepAlive` and `ThrottleInterval 10`: launchd starts it at login and restarts it after any exit, at most once every 10 s.
 
 - The plist records the absolute path of the binary you ran `install-agent` from, so run it from the installed binary, never through `go run` (that binary is deleted when it exits).
@@ -75,7 +75,7 @@ The agent runs `discord-watch run --config <absolute path>` with `RunAtLoad`, `K
 | See its state and last exit | `launchctl print gui/$(id -u)/com.discord-watch` |
 
 If the config stops loading after an edit, `run` exits at startup and launchd retries every 10 s until the file is fixed; the reason is in `stderr.log`.
-`install-agent` loads the config the same way, so running it again from the installed binary is a quick check before restarting.
+`install-agent` loads the config the same way and also checks its paths, so running it again from the installed binary is a quick check before restarting.
 
 ## API
 

@@ -53,27 +53,41 @@ func runInstallAgent(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := installAgent(*cfgPath); err != nil {
+		return fmt.Errorf("install-agent: %w", err)
+	}
+	return nil
+}
+
+// installAgent checks the config at cfgPath, creates the agent's log files and
+// writes its plist.
+func installAgent(cfgPath string) error {
 	if runtime.GOOS != "darwin" {
-		return errors.New("install-agent: launchd agents exist only on macOS")
+		return errors.New("launchd agents exist only on macOS")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return fmt.Errorf("install-agent: %w", err)
+		return err
 	}
 	// launchd starts the agent in a working directory of its own choosing,
 	// so the config path must be absolute.
-	cfgAbs, err := filepath.Abs(*cfgPath)
+	cfgAbs, err := filepath.Abs(cfgPath)
 	if err != nil {
 		return err
 	}
-	// With KeepAlive, a config that fails to load would have launchd restart
-	// the agent every ThrottleInterval forever, so refuse to install it.
-	if _, err := config.Load(cfgAbs); err != nil {
+	// With KeepAlive, a config the agent exits on at startup would have
+	// launchd restart it every ThrottleInterval forever, so refuse to install
+	// one.
+	cfg, err := config.Load(cfgAbs)
+	if err != nil {
+		return err
+	}
+	if err := checkAgentPaths(cfg); err != nil {
 		return err
 	}
 	binary, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("install-agent: locating this binary: %w", err)
+		return fmt.Errorf("locating this binary: %w", err)
 	}
 	// Owner-only: launchd appends the agent's stdout and stderr here and
 	// never rotates them.
@@ -101,5 +115,33 @@ func runInstallAgent(args []string) error {
 	fmt.Printf("wrote %s\n  runs: %s run --config %s\n  logs: %s\n\n", out, binary, cfgAbs, logDir)
 	fmt.Printf("Load it with:\n  launchctl bootstrap gui/$(id -u) %s\n", out)
 	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/com.discord-watch")
+	return nil
+}
+
+// checkAgentPaths rejects path settings that config.Load accepts but the agent
+// cannot start with: a relative path, which under launchd resolves against a
+// working directory other than this one, and an app bundle as Chrome.
+func checkAgentPaths(cfg *config.Config) error {
+	// Load has already expanded a leading ~/ in these two.
+	for _, p := range []struct{ key, path string }{
+		{"browser.profileDir", cfg.Browser.ProfileDir},
+		{"log.eventsFile", cfg.Log.EventsFile},
+	} {
+		if !filepath.IsAbs(p.path) {
+			return fmt.Errorf("%s: %q must be absolute or start with ~/, because launchd does not run the agent from this directory", p.key, p.path)
+		}
+	}
+	chrome := cfg.Browser.ChromePath
+	if chrome == "" {
+		return nil // the platform default
+	}
+	if !filepath.IsAbs(chrome) {
+		return fmt.Errorf("browser.chromePath: %q must be an absolute path; ~ is not expanded in it", chrome)
+	}
+	// Clean drops the trailing slash that shell completion adds to a bundle.
+	if bundle := filepath.Clean(chrome); filepath.Ext(bundle) == ".app" {
+		exe := filepath.Join(bundle, "Contents", "MacOS", strings.TrimSuffix(filepath.Base(bundle), ".app"))
+		return fmt.Errorf("browser.chromePath: %q is an app bundle, which run cannot start; name the executable inside it, usually %q", chrome, exe)
+	}
 	return nil
 }

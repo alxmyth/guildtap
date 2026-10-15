@@ -31,11 +31,19 @@ func agentPlist(binary, configPath, logDir string) map[string]any {
 }
 
 func TestRenderPlist(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "x.plist")
-	if err := writePlist(out, "/opt/discord-watch", "/etc/dw.yaml", "/var/log/dw"); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ name, binary, cfg, logDir string }{
+		{"plain paths", "/opt/discord-watch", "/etc/dw.yaml", "/var/log/dw"},
+		// text/template does no escaping, so writePlist must.
+		{"XML special characters", "/Users/r&d/bin/discord-watch", "/Users/r&d/<dw>.yaml", "/Users/r&d/logs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "x.plist")
+			if err := writePlist(out, tc.binary, tc.cfg, tc.logDir); err != nil {
+				t.Fatal(err)
+			}
+			assertPlist(t, out, agentPlist(tc.binary, tc.cfg, tc.logDir))
+		})
 	}
-	assertPlist(t, out, agentPlist("/opt/discord-watch", "/etc/dw.yaml", "/var/log/dw"))
 }
 
 func TestEmbeddedTemplateMatchesPackaging(t *testing.T) {
@@ -46,15 +54,6 @@ func TestEmbeddedTemplateMatchesPackaging(t *testing.T) {
 	if string(b) != plistTemplate {
 		t.Error("cmd/discord-watch/launchd.plist.tmpl differs from packaging/launchd.plist.tmpl; copy the packaging file over it")
 	}
-}
-
-func TestPlistEscapesPaths(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "x.plist")
-	binary, cfg, logDir := "/Users/r&d/bin/discord-watch", "/Users/r&d/<dw>.yaml", "/Users/r&d/logs"
-	if err := writePlist(out, binary, cfg, logDir); err != nil {
-		t.Fatal(err)
-	}
-	assertPlist(t, out, agentPlist(binary, cfg, logDir))
 }
 
 // assertPlist checks that the plist at path decodes to exactly want.
@@ -219,23 +218,86 @@ func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	}
 }
 
-func TestInstallAgentRefusesInvalidConfig(t *testing.T) {
-	home, _ := installEnv(t, "watch: []\n")
-	err := runInstallAgent([]string{"--config", "dw.yaml"})
-	if err == nil || !strings.Contains(err.Error(), "watch") {
-		t.Fatalf("err = %v, want the config's watch validation error", err)
+// assertInstallAgentError checks that err says install-agent failed, so main's
+// "error:" line names the subcommand, and that it mentions want.
+func assertInstallAgentError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.HasPrefix(err.Error(), "install-agent: ") || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want an install-agent: error mentioning %s", err, want)
 	}
-	if _, err := os.Stat(filepath.Join(home, "Library")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("Library exists after a refused install (stat err = %v)", err)
+}
+
+// TestInstallAgentRefusesConfig covers configs the agent would exit on at
+// startup, which launchd would then restart every 10 s.
+func TestInstallAgentRefusesConfig(t *testing.T) {
+	const bundleExe = `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"no guilds", "watch: []\n", "watch"},
+		// Relative paths work in a terminal but not under launchd.
+		{"relative profileDir", validConfig + "browser:\n  profileDir: chrome-profile\n", "browser.profileDir"},
+		{"relative eventsFile", validConfig + "log:\n  eventsFile: events.jsonl\n", "log.eventsFile"},
+		{"chromePath under ~", validConfig + "browser:\n  chromePath: \"~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"\n", "browser.chromePath"},
+		{"chromePath on PATH", validConfig + "browser:\n  chromePath: google-chrome\n", "browser.chromePath"},
+		{"chromePath app bundle", validConfig + "browser:\n  chromePath: \"/Applications/Google Chrome.app\"\n", bundleExe},
+		{"chromePath app bundle with slash", validConfig + "browser:\n  chromePath: \"/Applications/Google Chrome.app/\"\n", bundleExe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := installEnv(t, tc.yaml)
+			assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), tc.want)
+			for _, name := range []string{"Library", ".local"} {
+				if _, err := os.Stat(filepath.Join(home, name)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s exists after a refused install (stat err = %v)", name, err)
+				}
+			}
+		})
+	}
+}
+
+// Load expands ~/, and an executable inside a bundle is not the bundle.
+func TestInstallAgentAcceptsHomeAndBundlePaths(t *testing.T) {
+	home, _ := installEnv(t, validConfig+
+		"browser:\n  chromePath: \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"\n  profileDir: ~/chrome-profile\n"+
+		"log:\n  eventsFile: ~/events.jsonl\n")
+	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", "com.discord-watch.plist")); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestInstallAgentWriteErrors puts a file where install-agent needs a
+// directory, or the reverse, to fail each step that writes.
+func TestInstallAgentWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocked string // blocked is under HOME
+		dir           bool   // make blocked a directory rather than a file
+	}{
+		{"log directory", ".local", false},
+		{"log file", filepath.Join(".local", "share", "discord-watch", "logs", "stdout.log"), true},
+		{"plist directory", "Library", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := installEnv(t, validConfig)
+			blocked := filepath.Join(home, tc.blocked)
+			var err error
+			if tc.dir {
+				err = os.MkdirAll(blocked, 0o700)
+			} else {
+				err = os.WriteFile(blocked, nil, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), blocked)
+		})
 	}
 }
 
 func TestInstallAgentNeedsHome(t *testing.T) {
 	_, dir := installEnv(t, validConfig)
 	t.Setenv("HOME", "")
-	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err == nil {
-		t.Fatal("err = nil with HOME unset")
-	}
+	assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), "HOME")
 	for _, name := range []string{"Library", ".local"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("install-agent created %s under the working directory (stat err = %v)", name, err)
