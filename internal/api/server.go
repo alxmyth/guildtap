@@ -4,6 +4,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -12,6 +13,12 @@ import (
 	"discord-watch/internal/event"
 	"discord-watch/internal/hub"
 )
+
+const defaultPingInterval = 15 * time.Second
+
+// writeTimeout bounds each SSE frame write so a client that stops reading
+// cannot pin its handler and hub queue forever. A var so tests can shorten it.
+var writeTimeout = 10 * time.Second
 
 type GuildHealth struct {
 	State            string    `json:"state"`
@@ -41,18 +48,24 @@ type Server struct {
 	hub          *hub.Hub
 	known        func(rule string) bool
 	health       func() Health
-	PingInterval time.Duration
+	PingInterval time.Duration // <= 0 means the 15 s default
 }
 
 func New(h *hub.Hub, known func(string) bool, health func() Health) *Server {
-	return &Server{hub: h, known: known, health: health, PingInterval: 15 * time.Second}
+	return &Server{hub: h, known: known, health: health, PingInterval: defaultPingInterval}
 }
 
 // Handler guards against DNS rebinding by accepting only Host values that
 // name the listen address. A port-less loopback name is also accepted: a
 // rebinding page can never make the browser send a loopback Host.
-func (s *Server) Handler(listen string) http.Handler {
-	_, port, _ := net.SplitHostPort(listen)
+func (s *Server) Handler(listen string) (http.Handler, error) {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, fmt.Errorf("api: listen address %q: %w", listen, err)
+	}
+	if port == "" || port == "0" {
+		return nil, fmt.Errorf("api: listen address %q needs a concrete port for the Host check", listen)
+	}
 	allowed := map[string]bool{}
 	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
 		allowed[host] = true
@@ -67,7 +80,7 @@ func (s *Server) Handler(listen string) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}), nil
 }
 
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -90,28 +103,40 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			filter.Rules = append(filter.Rules, name)
 		}
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	rc := http.NewResponseController(w)
+	// send writes one frame under a fresh deadline and flushes it; false
+	// means the client is gone or stalled and the stream must end.
+	send := func(frame string) bool {
+		if err := rc.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return false
+		}
+		if _, err := io.WriteString(w, frame); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+
 	sub, info := s.hub.Subscribe(r.Header.Get("Last-Event-ID"), filter)
 	defer s.hub.Unsubscribe(sub)
 
-	fmt.Fprint(w, "retry: 500\n\n")
 	hello, _ := json.Marshal(map[string]any{
 		"schema": event.Schema, "type": "status", "state": s.health().State,
 		"bootId": s.hub.BootID(), "replayed": info.Replayed, "gap": info.Gap,
 	})
-	fmt.Fprintf(w, "event: status\ndata: %s\n\n", hello)
-	flusher.Flush()
+	if !send(fmt.Sprintf("retry: 500\n\nevent: status\ndata: %s\n\n", hello)) {
+		return
+	}
 
-	ping := time.NewTicker(s.PingInterval)
+	interval := s.PingInterval
+	if interval <= 0 {
+		interval = defaultPingInterval
+	}
+	ping := time.NewTicker(interval)
 	defer ping.Stop()
 	var lastID string
 	for {
@@ -119,16 +144,17 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			if !send(": ping\n\n") {
+				return
+			}
 		case it, ok := <-sub.C:
 			if !ok {
-				// Closed by the hub: either we were evicted (tell the
-				// consumer where to resume) or the hub is shutting down.
+				// Only eviction or Unsubscribe closes C, and our Unsubscribe
+				// is deferred, so this is an eviction: tell the consumer
+				// where to resume.
 				if sub.Overflowed() {
 					overflow, _ := json.Marshal(map[string]string{"lastId": lastID})
-					fmt.Fprintf(w, "event: overflow\ndata: %s\n\n", overflow)
-					flusher.Flush()
+					send(fmt.Sprintf("event: overflow\ndata: %s\n\n", overflow))
 				}
 				return
 			}
@@ -141,8 +167,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			} else {
 				kind, data = "status", mustJSON(it.Status)
 			}
-			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", it.ID, kind, data)
-			flusher.Flush()
+			if !send(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", it.ID, kind, data)) {
+				return
+			}
 			lastID = it.ID
 		}
 	}

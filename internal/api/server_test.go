@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,7 +34,11 @@ func newEnv(t *testing.T) *env {
 	})
 	s.PingInterval = 50 * time.Millisecond
 	e.srv = httptest.NewUnstartedServer(nil)
-	e.srv.Config.Handler = s.Handler(e.srv.Listener.Addr().String())
+	handler, err := s.Handler(e.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.Config.Handler = handler
 	e.srv.Start()
 	t.Cleanup(e.srv.Close)
 	return e
@@ -127,7 +132,6 @@ func TestEventsHandshakeAndLive(t *testing.T) {
 	if frames[1].event != "status" || frames[1].id != "" || json.Unmarshal([]byte(frames[1].data), &st) != nil || st.State != "ok" || st.BootID != e.h.BootID() {
 		t.Fatalf("status frame = %+v", frames[1])
 	}
-	time.Sleep(20 * time.Millisecond) // let the subscriber register
 	e.h.PublishMessage(msg("m1", "r1"))
 	live := readFrames(t, r, 1)
 	if live[0].event != "message" || live[0].id != e.h.BootID()+"-1" || !strings.Contains(live[0].data, `"messageId":"m1"`) || strings.Contains(live[0].data, `"replayed":true`) {
@@ -143,7 +147,6 @@ func TestEventsFilterAndUnknownRule(t *testing.T) {
 	resp := get(t, e, "/events?rules=r2", nil)
 	r := bufio.NewReader(resp.Body)
 	readFrames(t, r, 2)
-	time.Sleep(20 * time.Millisecond)
 	e.h.PublishMessage(msg("a", "r1"))
 	e.h.PublishMessage(msg("b", "r2"))
 	got := readFrames(t, r, 1)
@@ -214,7 +217,6 @@ func TestOverflowEndsStream(t *testing.T) {
 	resp := get(t, e, "/events", nil)
 	r := bufio.NewReader(resp.Body)
 	readFrames(t, r, 2)
-	time.Sleep(20 * time.Millisecond) // subscriber registered
 
 	// The client stops reading. 400 × 64 KiB far exceeds any loopback
 	// socket buffer, so the handler blocks on Write, its 32-slot queue
@@ -256,5 +258,91 @@ func TestNormalUnsubscribeIsNotOverflow(t *testing.T) {
 	e.srv.CloseClientConnections()
 	if fs := readFrames(t, r, 1); len(fs) != 0 && fs[0].event == "overflow" {
 		t.Fatal("a dropped connection must not be reported as overflow")
+	}
+	waitNoSubscribers(t, e, 2*time.Second)
+}
+
+func waitNoSubscribers(t *testing.T, e *env, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for e.h.SubscriberCount() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("subscriber still registered after %v (count=%d)", within, e.h.SubscriberCount())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStalledClientHitsWriteDeadline(t *testing.T) {
+	old := writeTimeout
+	writeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { writeTimeout = old })
+
+	e := newEnv(t)
+	resp := get(t, e, "/events", nil)
+	readFrames(t, bufio.NewReader(resp.Body), 2)
+
+	// The client stops reading. 31 × 1 MiB stays under the 32-slot queue,
+	// so the hub never evicts; only the write deadline can free the handler.
+	big := strings.Repeat("x", 1<<20)
+	for i := 0; i < 31; i++ {
+		ev := msg(fmt.Sprintf("stall-%d", i))
+		ev.Content = big
+		e.h.PublishMessage(ev)
+	}
+	waitNoSubscribers(t, e, 5*time.Second)
+}
+
+func TestHostGuardForms(t *testing.T) {
+	e := newEnv(t)
+	_, port, _ := net.SplitHostPort(e.srv.Listener.Addr().String())
+	cases := []struct {
+		host string
+		want int
+	}{
+		{"localhost", http.StatusOK},
+		{"localhost:" + port, http.StatusOK},
+		{"127.0.0.1", http.StatusOK},
+		{"127.0.0.1:" + port, http.StatusOK},
+		{"[::1]", http.StatusOK},
+		{"[::1]:" + port, http.StatusOK},
+		{"localhost.evil.com:" + port, http.StatusForbidden},
+		{"localhost:1", http.StatusForbidden},
+	}
+	for _, c := range cases {
+		if got := get(t, e, "/health", map[string]string{"Host": c.host}).StatusCode; got != c.want {
+			t.Errorf("Host %q: status = %d, want %d", c.host, got, c.want)
+		}
+	}
+}
+
+func TestHandlerRejectsBadListen(t *testing.T) {
+	s := New(hub.New(hub.Options{}), func(string) bool { return true }, func() Health { return Health{} })
+	for _, listen := range []string{"127.0.0.1", "127.0.0.1:0", "127.0.0.1:"} {
+		if _, err := s.Handler(listen); err == nil {
+			t.Errorf("Handler(%q) err = nil", listen)
+		}
+	}
+}
+
+func TestNonPositivePingIntervalUsesDefault(t *testing.T) {
+	e := newEnv(t)
+	s := New(e.h, func(string) bool { return true }, func() Health { return Health{State: "ok"} })
+	s.PingInterval = 0
+	h, err := s.Handler(e.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/events", nil)
+	req.Host = e.srv.Listener.Addr().String()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if fs := readFrames(t, bufio.NewReader(resp.Body), 2); len(fs) != 2 || fs[1].event != "status" {
+		t.Fatalf("handshake = %+v", fs)
 	}
 }
