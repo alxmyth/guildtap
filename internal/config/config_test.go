@@ -51,9 +51,38 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadExpandsBareTilde(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(write(t, minimal+"browser: {profileDir: \"~\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Browser.ProfileDir != home {
+		t.Errorf("profileDir = %q, want %q", cfg.Browser.ProfileDir, home)
+	}
+}
+
+func TestLoadAcceptsLoopbackListens(t *testing.T) {
+	for _, listen := range []string{"localhost:7777", "[::1]:7777"} {
+		t.Run(listen, func(t *testing.T) {
+			cfg, err := Load(write(t, minimal+"api: {listen: \""+listen+"\"}\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.API.Listen != listen {
+				t.Errorf("listen = %q", cfg.API.Listen)
+			}
+		})
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	cases := []struct{ name, body, want string }{
-		{"empty watch", `watch: []`, "watch"},
+		{"empty file", ``, "config: empty file"},
+		{"empty watch", `watch: []`, "at least one guild"},
 		{"too many guilds", `watch:
   - {guildId: "1", channelIds: ["a"]}
   - {guildId: "2", channelIds: ["b"]}
@@ -79,6 +108,12 @@ func TestLoadRejects(t *testing.T) {
 browser: {debugPort: 9223}`, "debugPort"},
 		{"non-loopback", minimal + `api: {listen: "0.0.0.0:7777"}`, "api.listen"},
 		{"buffer too big", minimal + `api: {replayBufferSize: 256}`, "api.replayBufferSize"},
+		{"negative buffer", minimal + `api: {replayBufferSize: -1}`, "api.replayBufferSize"},
+		{"non-numeric port", minimal + `api: {listen: "127.0.0.1:http"}`, "api.listen"},
+		{"port out of range", minimal + `api: {listen: "127.0.0.1:70000"}`, "api.listen"},
+		{"negative replay age", minimal + `api: {replayMaxAge: -5s}`, "api.replayMaxAge"},
+		{"negative repeat interval", minimal + `alerts: {repeatInterval: -1m}`, "alerts.repeatInterval"},
+		{"debug port out of range", minimal + `browser: {debugPort: 70000}`, "browser.debugPort"},
 		{"unknown key", minimal + `bogus: 1`, "bogus"},
 	}
 	for _, c := range cases {

@@ -3,7 +3,9 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -67,14 +69,11 @@ type Log struct {
 
 var ruleName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-func dataDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "discord-watch")
-}
-
-func expandHome(p string) string {
+func expandHome(p, home string) string {
+	if p == "~" {
+		return home
+	}
 	if strings.HasPrefix(p, "~/") {
-		home, _ := os.UserHomeDir()
 		return filepath.Join(home, p[2:])
 	}
 	return p
@@ -90,16 +89,24 @@ func Load(path string) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("config: empty file %s", path)
+		}
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	cfg.applyDefaults()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("config: resolving home directory: %w", err)
+	}
+	cfg.applyDefaults(home)
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
 }
 
-func (c *Config) applyDefaults() {
+func (c *Config) applyDefaults(home string) {
+	dataDir := filepath.Join(home, ".local", "share", "discord-watch")
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:7777"
 	}
@@ -110,9 +117,9 @@ func (c *Config) applyDefaults() {
 		c.API.ReplayMaxAge = 60 * time.Second
 	}
 	if c.Browser.ProfileDir == "" {
-		c.Browser.ProfileDir = filepath.Join(dataDir(), "chrome-profile")
+		c.Browser.ProfileDir = filepath.Join(dataDir, "chrome-profile")
 	}
-	c.Browser.ProfileDir = expandHome(c.Browser.ProfileDir)
+	c.Browser.ProfileDir = expandHome(c.Browser.ProfileDir, home)
 	if c.Browser.DebugPort == 0 {
 		c.Browser.DebugPort = 9223
 	}
@@ -120,9 +127,9 @@ func (c *Config) applyDefaults() {
 		c.Alerts.RepeatInterval = 15 * time.Minute
 	}
 	if c.Log.EventsFile == "" {
-		c.Log.EventsFile = filepath.Join(dataDir(), "events.jsonl")
+		c.Log.EventsFile = filepath.Join(dataDir, "events.jsonl")
 	}
-	c.Log.EventsFile = expandHome(c.Log.EventsFile)
+	c.Log.EventsFile = expandHome(c.Log.EventsFile, home)
 }
 
 func (c *Config) validate() error {
@@ -184,12 +191,24 @@ func (c *Config) validate() error {
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return fmt.Errorf("api.listen: %q must be a loopback address", c.API.Listen)
 	}
-	port, _ := strconv.Atoi(portStr)
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("api.listen: port %q must be a number in 1-65535", portStr)
+	}
+	if c.Browser.DebugPort < 1 || c.Browser.DebugPort > 65535 {
+		return fmt.Errorf("browser.debugPort: %d must be in 1-65535", c.Browser.DebugPort)
+	}
 	if port == c.Browser.DebugPort {
 		return fmt.Errorf("browser.debugPort: %d is the same as the api.listen port", port)
 	}
-	if c.API.ReplayBufferSize >= SubscriberQueueSize {
-		return fmt.Errorf("api.replayBufferSize: must be below %d", SubscriberQueueSize)
+	if c.API.ReplayBufferSize <= 0 || c.API.ReplayBufferSize >= SubscriberQueueSize {
+		return fmt.Errorf("api.replayBufferSize: %d must be in 1-%d", c.API.ReplayBufferSize, SubscriberQueueSize-1)
+	}
+	if c.API.ReplayMaxAge <= 0 {
+		return fmt.Errorf("api.replayMaxAge: %s must be positive", c.API.ReplayMaxAge)
+	}
+	if c.Alerts.RepeatInterval <= 0 {
+		return fmt.Errorf("alerts.repeatInterval: %s must be positive", c.Alerts.RepeatInterval)
 	}
 	return nil
 }
