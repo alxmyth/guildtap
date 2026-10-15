@@ -58,13 +58,16 @@ func TestCriteriaCombine(t *testing.T) {
 		config.Rule{Name: "role-ok", RoleIDs: []string{"555"}},
 		config.Rule{Name: "role-wrong", RoleIDs: []string{"556"}},
 		config.Rule{Name: "all", ChannelIDs: []string{"222"}, AuthorIDs: []string{"999"}, RoleIDs: []string{"555"}, Pattern: "(?i)change"},
+		config.Rule{Name: "all-but-pattern", ChannelIDs: []string{"222"}, AuthorIDs: []string{"999"}, RoleIDs: []string{"555"}, Pattern: "rebuild"},
+		config.Rule{Name: "pattern-only", Pattern: "Example Title"},
+		config.Rule{Name: "empty-lists", ChannelIDs: []string{}, AuthorIDs: []string{}, RoleIDs: []string{}, Pattern: "Build"},
 	)
 	got := s.Match(sample())
-	want := []string{"chan-ok", "author-ok", "role-ok", "all"}
+	want := []string{"chan-ok", "author-ok", "role-ok", "all", "pattern-only", "empty-lists"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v want %v", got, want)
 	}
-	if !slices.Equal(s.Names(), []string{"chan-ok", "chan-wrong", "author-ok", "author-wrong", "role-ok", "role-wrong", "all"}) {
+	if !slices.Equal(s.Names(), []string{"chan-ok", "chan-wrong", "author-ok", "author-wrong", "role-ok", "role-wrong", "all", "all-but-pattern", "pattern-only", "empty-lists"}) {
 		t.Errorf("names = %v", s.Names())
 	}
 	if !s.Known("all") || s.Known("nope") {

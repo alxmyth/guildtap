@@ -25,7 +25,9 @@ type Set struct {
 	known map[string]bool
 }
 
-// Compile validates and compiles rules in order.
+// Compile compiles rules in order. It assumes input already validated by
+// config.Load, which rejects empty or duplicate names and rules with no
+// criteria; Compile only reports a pattern that fails to compile.
 func Compile(cfg []config.Rule) (*Set, error) {
 	s := &Set{known: map[string]bool{}}
 	for i, c := range cfg {
@@ -63,8 +65,11 @@ func (s *Set) Known(name string) bool { return s.known[name] }
 
 // Match returns the names of all rules the event satisfies.
 func (s *Set) Match(e *event.Event) []string {
-	text := MatchText(e)
-	var out []string
+	var (
+		out    []string
+		text   string
+		joined bool
+	)
 	for _, r := range s.rules {
 		if r.channels != nil && !r.channels[e.Channel.ID] {
 			continue
@@ -75,8 +80,13 @@ func (s *Set) Match(e *event.Event) []string {
 		if r.roles != nil && !mentionsAny(e, r.roles) {
 			continue
 		}
-		if r.re != nil && !r.re.MatchString(text) {
-			continue
+		if r.re != nil {
+			if !joined {
+				text, joined = MatchText(e), true
+			}
+			if !r.re.MatchString(text) {
+				continue
+			}
 		}
 		out = append(out, r.name)
 	}
