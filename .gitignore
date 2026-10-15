@@ -10,3 +10,4 @@ discord-watch.yaml
 # Tooling
 .DS_Store
 *.local.json
+/discord-watch
