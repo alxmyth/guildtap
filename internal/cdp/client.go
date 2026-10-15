@@ -77,6 +77,9 @@ func BrowserWebSocketURL(ctx context.Context, debugBase string) (string, error) 
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("cdp: /json/version returned %s", resp.Status)
+	}
 	var v struct {
 		URL string `json:"webSocketDebuggerUrl"`
 	}
@@ -138,25 +141,34 @@ func (c *Client) Call(ctx context.Context, sessionID, method string, params, res
 		return fmt.Errorf("cdp: send %s: %w", method, err)
 	}
 
+	var (
+		m  incoming
+		ok bool
+	)
 	select {
-	case m, ok := <-ch:
-		if !ok {
-			// readLoop closed every pending channel: the connection is gone.
-			return c.Err()
-		}
-		if m.Error != nil {
-			return m.Error
-		}
-		if result != nil && len(m.Result) > 0 {
-			return json.Unmarshal(m.Result, result)
-		}
-		return nil
+	case m, ok = <-ch:
 	case <-ctx.Done():
 		c.forget(id)
 		return ctx.Err()
 	case <-c.closed:
+		// A reply that arrived before the connection ended must win.
+		select {
+		case m, ok = <-ch:
+		default:
+		}
+	}
+	if !ok {
+		// Either readLoop closed every pending channel or the connection
+		// ended with no reply: the connection is gone.
 		return c.Err()
 	}
+	if m.Error != nil {
+		return m.Error
+	}
+	if result != nil && len(m.Result) > 0 {
+		return json.Unmarshal(m.Result, result)
+	}
+	return nil
 }
 
 // Close ends the connection. It does not wait for Events to be drained.

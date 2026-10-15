@@ -74,6 +74,16 @@ func dial(t *testing.T, srv *httptest.Server) *Client {
 	return c
 }
 
+func TestBrowserWebSocketURLRejectsNon200(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"webSocketDebuggerUrl":"ws://x/y"}`, http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	if _, err := BrowserWebSocketURL(context.Background(), srv.URL); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("err = %v, want status 500 error", err)
+	}
+}
+
 func TestCallReturnsResult(t *testing.T) {
 	srv := fakeChrome(t)
 	defer srv.Close()
