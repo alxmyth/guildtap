@@ -1,0 +1,92 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const minimal = `
+watch:
+  - guildId: "111"
+    channelIds: ["222"]
+rules:
+  - name: release-alerts
+    pattern: '(?i)build change'
+`
+
+func write(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "cfg.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load(write(t, minimal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.API.Listen != "127.0.0.1:7777" || cfg.API.ReplayBufferSize != 200 || cfg.API.ReplayMaxAge != 60*time.Second {
+		t.Errorf("api defaults: %+v", cfg.API)
+	}
+	if cfg.Browser.DebugPort != 9223 || !strings.HasSuffix(cfg.Browser.ProfileDir, "/discord-watch/chrome-profile") || strings.HasPrefix(cfg.Browser.ProfileDir, "~") {
+		t.Errorf("browser defaults: %+v", cfg.Browser)
+	}
+	if !strings.HasSuffix(cfg.Log.EventsFile, "/discord-watch/events.jsonl") {
+		t.Errorf("log default: %+v", cfg.Log)
+	}
+	if cfg.Alerts.RepeatInterval != 15*time.Minute {
+		t.Errorf("alerts default: %+v", cfg.Alerts)
+	}
+	if !cfg.Watched("222") || cfg.Watched("999") {
+		t.Error("Watched() wrong")
+	}
+	if cfg.GuildOf("222") != "111" {
+		t.Error("GuildOf() wrong")
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"empty watch", `watch: []`, "watch"},
+		{"too many guilds", `watch:
+  - {guildId: "1", channelIds: ["a"]}
+  - {guildId: "2", channelIds: ["b"]}
+  - {guildId: "3", channelIds: ["c"]}
+  - {guildId: "4", channelIds: ["d"]}
+  - {guildId: "5", channelIds: ["e"]}`, "at most 4"},
+		{"guild without channels", `watch: [{guildId: "1", channelIds: []}]`, "watch[0].channelIds"},
+		{"duplicate channel", `watch:
+  - {guildId: "1", channelIds: ["a"]}
+  - {guildId: "2", channelIds: ["a"]}`, "watch[1].channelIds"},
+		{"duplicate rule name", minimal + `  - name: release-alerts
+    pattern: x`, "rules[1].name"},
+		{"bad rule name", minimal + `  - name: "Bad Name"
+    pattern: x`, "rules[1].name"},
+		{"rule without criteria", minimal + `  - name: empty
+`, "rules[1]"},
+		{"rule channel not watched", minimal + `  - name: other
+    channelIds: ["999"]
+    pattern: x`, "rules[1].channelIds"},
+		{"bad regex", minimal + `  - name: bad-re
+    pattern: "("`, "rules[1].pattern"},
+		{"port clash", minimal + `api: {listen: "127.0.0.1:9223"}
+browser: {debugPort: 9223}`, "debugPort"},
+		{"non-loopback", minimal + `api: {listen: "0.0.0.0:7777"}`, "api.listen"},
+		{"buffer too big", minimal + `api: {replayBufferSize: 256}`, "api.replayBufferSize"},
+		{"unknown key", minimal + `bogus: 1`, "bogus"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Load(write(t, c.body))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want containing %q", err, c.want)
+			}
+		})
+	}
+}

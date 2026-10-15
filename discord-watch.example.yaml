@@ -1,0 +1,20 @@
+api:
+  listen: 127.0.0.1:7777
+  replayBufferSize: 200
+  replayMaxAge: 60s
+browser:
+  chromePath: ""            # empty = platform default
+  profileDir: ~/.local/share/discord-watch/chrome-profile
+  debugPort: 9223
+watch:
+  - guildId: "111111111111111111"
+    channelIds: ["222222222222222222"]
+rules:
+  - name: release-alerts
+    channelIds: ["222222222222222222"]
+    pattern: '(?i)build change detected|deploy (is )?live'
+alerts:
+  ntfyUrl: ""               # e.g. https://example.com/topic
+  repeatInterval: 15m
+log:
+  eventsFile: ~/.local/share/discord-watch/events.jsonl
