@@ -54,9 +54,9 @@ func (n *Names) Apply(d Dispatch) {
 		}
 	case "CHANNEL_UPDATE", "CHANNEL_CREATE":
 		var c named
-		if json.Unmarshal(d.Data, &c) == nil && c.ID != "" {
+		if json.Unmarshal(d.Data, &c) == nil {
 			n.mu.Lock()
-			n.channels[c.ID] = c.Name
+			learn(n.channels, c)
 			n.mu.Unlock()
 		}
 	}
@@ -69,12 +69,20 @@ func (n *Names) learnGuild(g *namedGuild) {
 	if name == "" {
 		name = g.Name
 	}
-	n.guilds[g.ID] = name
+	learn(n.guilds, named{ID: g.ID, Name: name})
 	for _, c := range g.Channels {
-		n.channels[c.ID] = c.Name
+		learn(n.channels, c)
 	}
 	for _, r := range g.Roles {
-		n.roles[r.ID] = r.Name
+		learn(n.roles, r)
+	}
+}
+
+// learn records a name, skipping entries without one (unavailable guilds,
+// DM channels) so a known name is never overwritten with "".
+func learn(m map[string]string, e named) {
+	if e.ID != "" && e.Name != "" {
+		m[e.ID] = e.Name
 	}
 }
 

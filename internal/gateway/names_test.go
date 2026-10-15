@@ -35,3 +35,18 @@ func TestNamesApplyGuildCreateAndUpdates(t *testing.T) {
 		t.Errorf("got %q %q %q", n.Guild("g3"), n.Channel("c3"), n.Role("r3"))
 	}
 }
+
+func TestNamesKeepKnownNamesOverNamelessEntries(t *testing.T) {
+	n := NewNames()
+	n.Apply(Dispatch{Type: "GUILD_CREATE", Data: json.RawMessage(`{"id":"g4","name":"Fourth","channels":[{"id":"c4","name":"alerts"}],"roles":[{"id":"r4","name":"Alerts"}]}`)})
+	n.Apply(Dispatch{Type: "READY", Data: json.RawMessage(`{"guilds":[{"id":"g4","unavailable":true}]}`)})
+	n.Apply(Dispatch{Type: "CHANNEL_UPDATE", Data: json.RawMessage(`{"id":"c4","type":1}`)})
+	n.Apply(Dispatch{Type: "GUILD_CREATE", Data: json.RawMessage(`{"id":"g4","name":"Fourth","channels":[{"id":"c4"}],"roles":[{"id":"r4","name":""}]}`)})
+	if n.Guild("g4") != "Fourth" || n.Channel("c4") != "alerts" || n.Role("r4") != "Alerts" {
+		t.Errorf("got %q %q %q", n.Guild("g4"), n.Channel("c4"), n.Role("r4"))
+	}
+	n.Apply(Dispatch{Type: "CHANNEL_CREATE", Data: json.RawMessage(`{"id":"","name":"orphan"}`)})
+	if n.Channel("") != "" {
+		t.Error("entry with empty id must be skipped")
+	}
+}

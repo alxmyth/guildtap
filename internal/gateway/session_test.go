@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -117,6 +118,103 @@ func TestSessionReportsDecodeError(t *testing.T) {
 	s.SocketCreated("r1", gatewayURL)
 	s.Frame("r1", 2, []byte("garbage garbage garbage garbage garbage"), time.Now())
 	waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.errors) >= 1 })
+	// Trailing frames from the failed socket are dropped quietly: no second
+	// decode error and no unseen-socket report.
+	s.Frame("r1", 2, []byte("more garbage"), time.Now())
+	s.SocketClosed("r1")
+	s.Frame("r1", 2, []byte("late garbage"), time.Now())
+	s.Close()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.errors) != 1 || len(h.unseen) != 0 || len(h.closed) != 0 {
+		t.Fatalf("errors=%v unseen=%v closed=%v", h.errors, h.unseen, h.closed)
+	}
+}
+
+// slowHandler makes each OnDispatch take a while so payloads pile up in the
+// stream's buffer.
+type slowHandler struct{ recHandler }
+
+func (h *slowHandler) OnDispatch(d Dispatch) {
+	time.Sleep(20 * time.Millisecond)
+	h.recHandler.OnDispatch(d)
+}
+
+func dispatchPayloads(typ string, n int) []string {
+	var ps []string
+	for i := 1; i <= n; i++ {
+		ps = append(ps, fmt.Sprintf(`{"op":0,"s":%d,"t":%q,"d":{}}`, i, typ))
+	}
+	return ps
+}
+
+func (h *recHandler) dispatchCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.dispatches)
+}
+
+func TestSessionNoDispatchAfterClose(t *testing.T) {
+	h := &slowHandler{}
+	s := NewSession(h)
+	s.SocketCreated("r1", gatewayURL)
+	const n = 20
+	for _, m := range zlibMessages(t, dispatchPayloads("R1", n)) {
+		s.Frame("r1", 2, m, time.Now())
+	}
+	waitFor(t, func() bool { return h.dispatchCount() >= 1 })
+	s.Close()
+	atClose := h.dispatchCount()
+	time.Sleep(100 * time.Millisecond)
+	if got := h.dispatchCount(); got != atClose || got == n {
+		t.Fatalf("dispatches at Close=%d, later=%d (of %d)", atClose, got, n)
+	}
+	// Input after Close never reaches the Handler.
+	s.SocketCreated("r2", gatewayURL)
+	s.Frame("r3", 2, []byte{0x78, 0x9c}, time.Now())
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.opened) != 1 || len(h.unseen) != 0 {
+		t.Fatalf("opened=%v unseen=%v", h.opened, h.unseen)
+	}
+}
+
+func TestSessionReplacedStreamNotForwarded(t *testing.T) {
+	h := &slowHandler{}
+	s := NewSession(h)
+	defer s.Close()
+	s.SocketCreated("r1", gatewayURL)
+	const n = 20
+	for _, m := range zlibMessages(t, dispatchPayloads("R1", n)) {
+		s.Frame("r1", 2, m, time.Now())
+	}
+	waitFor(t, func() bool { return h.dispatchCount() >= 1 })
+	s.SocketCreated("r2", gatewayURL)
+	for _, m := range zlibMessages(t, dispatchPayloads("R2", 2)) {
+		s.Frame("r2", 2, m, time.Now())
+	}
+	waitFor(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.dispatches) > 0 && h.dispatches[len(h.dispatches)-1].Type == "R2" && h.dispatches[len(h.dispatches)-1].Seq == 2
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r1, sawR2 := 0, false
+	for _, d := range h.dispatches {
+		switch d.Type {
+		case "R1":
+			if sawR2 {
+				t.Fatalf("r1 dispatch after r2's: %+v", h.dispatches)
+			}
+			r1++
+		case "R2":
+			sawR2 = true
+		}
+	}
+	if r1 == n {
+		t.Fatalf("all %d buffered r1 payloads were forwarded after replacement", n)
+	}
 }
 
 func TestSessionNewSocketReplacesOld(t *testing.T) {
