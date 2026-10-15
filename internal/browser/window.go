@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // Window is one Chrome page (its own window, or a tab in spike --tabs mode)
@@ -35,10 +36,19 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 	if err := c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": newWindow}, &created); err != nil {
 		return nil, fmt.Errorf("browser: create target: %w", err)
 	}
+	// closeTarget is best effort: a window that could not be set up would
+	// otherwise stay open in Chrome with nothing tracking it. It runs even
+	// when ctx is already cancelled, since that is a common failure cause.
+	closeTarget := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = c.client.Call(cctx, "", "Target.closeTarget", map[string]any{"targetId": created.TargetID}, nil)
+	}
 	var attached struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := c.client.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": created.TargetID, "flatten": true}, &attached); err != nil {
+		closeTarget()
 		return nil, fmt.Errorf("browser: attach: %w", err)
 	}
 	w := &Window{TargetID: created.TargetID, SessionID: attached.SessionID, Label: label}
@@ -51,6 +61,7 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 			c.mu.Lock()
 			delete(c.windows, w.SessionID)
 			c.mu.Unlock()
+			closeTarget()
 			return fmt.Errorf("browser: %s: %w", method, err)
 		}
 		return nil

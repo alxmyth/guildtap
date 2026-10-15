@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,10 +129,44 @@ func TestRoute(t *testing.T) {
 	}
 }
 
-// TestOpenWindowCommandSequence checks exactly which CDP commands a window
-// costs, against a fake that records them.
-func TestOpenWindowCommandSequence(t *testing.T) {
-	var methods []string
+// call is one CDP command the fake Chrome received.
+type call struct {
+	method string
+	params map[string]any
+}
+
+// recorder collects the fake's calls; the server goroutine writes and the
+// test goroutine reads, so access is locked.
+type recorder struct {
+	mu    sync.Mutex
+	calls []call
+}
+
+func (r *recorder) add(c call) {
+	r.mu.Lock()
+	r.calls = append(r.calls, c)
+	r.mu.Unlock()
+}
+
+func (r *recorder) snapshot() []call {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+func (r *recorder) methods() []string {
+	var m []string
+	for _, c := range r.snapshot() {
+		m = append(m, c.method)
+	}
+	return m
+}
+
+// fakeChrome serves a CDP endpoint that records every command and answers
+// failMethod with a protocol error.
+func fakeChrome(t *testing.T, failMethod string) (*cdp.Client, *recorder) {
+	t.Helper()
+	rec := &recorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/json/version" {
 			json.NewEncoder(w).Encode(map[string]string{"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/browser/x"})
@@ -152,7 +187,12 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 			if c.ReadJSON(&req) != nil {
 				return
 			}
-			methods = append(methods, req.Method)
+			rec.add(call{req.Method, req.Params})
+			if req.Method == failMethod {
+				c.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID,
+					"error": map[string]any{"code": -32000, "message": "injected failure"}})
+				continue
+			}
 			res := map[string]any{}
 			switch req.Method {
 			case "Target.createTarget":
@@ -175,7 +215,7 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 			c.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": res})
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	ctx := context.Background()
 	wsURL, err := cdp.BrowserWebSocketURL(ctx, srv.URL)
 	if err != nil {
@@ -185,7 +225,15 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
+	return client, rec
+}
+
+// TestOpenWindowCommandSequence checks exactly which CDP commands a window
+// costs, against a fake that records them.
+func TestOpenWindowCommandSequence(t *testing.T) {
+	client, rec := fakeChrome(t, "")
+	ctx := context.Background()
 	c := &Chrome{client: client, windows: map[string]*Window{}}
 	w, err := c.OpenWindow(ctx, "g1", "about:blank")
 	if err != nil {
@@ -195,8 +243,43 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"Target.createTarget", "Target.attachToTarget", "Network.enable", "Page.enable", "Page.navigate"}
-	if !slices.Equal(methods, want) {
-		t.Fatalf("methods = %v, want %v", methods, want)
+	if got := rec.methods(); !slices.Equal(got, want) {
+		t.Fatalf("methods = %v, want %v", got, want)
+	}
+}
+
+// TestOpenWindowClosesTargetOnFailure checks that a window whose setup fails
+// after createTarget is closed, not left open and untracked.
+func TestOpenWindowClosesTargetOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		fail string
+		want []string
+	}{
+		{"Target.attachToTarget", []string{"Target.createTarget", "Target.attachToTarget", "Target.closeTarget"}},
+		{"Network.enable", []string{"Target.createTarget", "Target.attachToTarget", "Network.enable", "Target.closeTarget"}},
+		{"Page.enable", []string{"Target.createTarget", "Target.attachToTarget", "Network.enable", "Page.enable", "Target.closeTarget"}},
+	} {
+		t.Run(tc.fail, func(t *testing.T) {
+			client, rec := fakeChrome(t, tc.fail)
+			c := &Chrome{client: client, windows: map[string]*Window{}}
+			if _, err := c.OpenWindow(context.Background(), "g1", "about:blank"); err == nil {
+				t.Fatal("OpenWindow succeeded despite injected failure")
+			}
+			calls := rec.snapshot()
+			var got []string
+			for _, cl := range calls {
+				got = append(got, cl.method)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("methods = %v, want %v", got, tc.want)
+			}
+			if last := calls[len(calls)-1]; last.params["targetId"] != "t1" {
+				t.Errorf("closeTarget params = %v, want targetId t1", last.params)
+			}
+			if len(c.windows) != 0 {
+				t.Errorf("failed window still registered: %v", c.windows)
+			}
+		})
 	}
 }
 
