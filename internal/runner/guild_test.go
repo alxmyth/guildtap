@@ -1,0 +1,405 @@
+package runner
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"discord-watch/internal/browser"
+	"discord-watch/internal/config"
+	"discord-watch/internal/gateway"
+	"discord-watch/internal/hub"
+	"discord-watch/internal/rules"
+	"discord-watch/internal/status"
+)
+
+const gatewayURL = "wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream"
+
+var quiet = slog.New(slog.DiscardHandler)
+
+func testConfig() *config.Config {
+	return &config.Config{
+		Watch: []config.Watch{{GuildID: "111", ChannelIDs: []string{"222"}}},
+		Rules: []config.Rule{{Name: "site", Pattern: "(?i)build"}},
+	}
+}
+
+func newTestRunner(t *testing.T, cfg *config.Config) (*Runner, *hub.Subscriber) {
+	t.Helper()
+	rs, err := rules.Compile(cfg.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hub.New(hub.Options{BufferSize: 8, MaxAge: time.Minute, QueueSize: 32, Logger: quiet})
+	r := New(cfg, rs, h, quiet)
+	t.Cleanup(r.resetWindows) // stops the decode goroutines of any open session
+	sub, _ := h.Subscribe("", hub.Filter{})
+	return r, sub
+}
+
+func testRunner(t *testing.T) (*Runner, *guildRun, *hub.Subscriber) {
+	t.Helper()
+	r, sub := newTestRunner(t, testConfig())
+	return r, r.guilds["111"], sub
+}
+
+func dispatch(typ, data string) gateway.Dispatch {
+	return gateway.Dispatch{Type: typ, Data: json.RawMessage(data), ReceivedAt: time.Now()}
+}
+
+// zlibFrames compresses payloads as one zlib-stream connection, one flushed
+// WebSocket message per payload, the way the Discord gateway sends them.
+func zlibFrames(t *testing.T, payloads ...string) [][]byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zlib.NewWriter(&buf)
+	var frames [][]byte
+	for _, p := range payloads {
+		if _, err := w.Write([]byte(p)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, bytes.Clone(buf.Bytes()))
+		buf.Reset()
+	}
+	return frames
+}
+
+func TestMessageCreatePublishesWatchedOnly(t *testing.T) {
+	r, g, sub := testRunner(t)
+	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000000","channel_id":"999","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build"}`))
+	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000001","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build Change"}`))
+	select {
+	case it := <-sub.C:
+		if it.Event == nil || it.Event.Channel.ID != "222" || len(it.Event.MatchedRules) != 1 || it.Event.MatchedRules[0] != "site" {
+			t.Fatalf("item = %+v", it.Event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watched message not published")
+	}
+	select {
+	case it := <-sub.C:
+		t.Fatalf("unexpected second item %+v", it)
+	default:
+	}
+	h := r.health()
+	if h.Channels["222"].LastMessageID != "1290000000000000001" || len(h.Latencies) != 1 {
+		t.Fatalf("health = %+v", h)
+	}
+}
+
+func TestUnmatchedMessageHasEmptyRuleList(t *testing.T) {
+	_, g, sub := testRunner(t)
+	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000002","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"hello"}`))
+	select {
+	case it := <-sub.C:
+		b, err := json.Marshal(it.Event)
+		if err != nil || !strings.Contains(string(b), `"matchedRules":[]`) {
+			t.Fatalf("event = %s, %v; want matchedRules []", b, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watched message not published")
+	}
+}
+
+func TestGatewaySignalsDriveMachine(t *testing.T) {
+	r, g, sub := testRunner(t)
+	g.OnSocketOpened("r1", gateway.CompressionZlib)
+	g.OnDispatch(dispatch("READY", `{"guilds":[{"id":"111","properties":{"name":"Alerts"},"channels":[{"id":"222","name":"site"}]}]}`))
+	g.OnFrame(time.Now())
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Overall != status.OK || r.names.Channel("222") != "site" {
+		t.Fatalf("after READY: %s names=%q", s.Overall, r.names.Channel("222"))
+	}
+	select {
+	case it := <-sub.C:
+		b, err := json.Marshal(it.Status)
+		if it.Status == nil || it.Status.State != "ok" || err != nil || !strings.Contains(string(b), `"reasons":[]`) {
+			t.Fatalf("status item = %s, %v; want state ok with reasons []", b, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no status event for the transition to ok")
+	}
+	g.OnDispatch(dispatch("PASSIVE_UPDATE_V2", `{"guild_id":"111","channels":[]}`))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State != status.Degraded {
+		t.Fatalf("after passive update: %s", s.Guilds["111"].State)
+	}
+	g.OnDispatch(dispatch("RESUMED", `{}`))
+	g.OnDispatch(dispatch("CHANNEL_DELETE", `{"id":"222","guild_id":"111"}`))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State != status.NeedsUser {
+		t.Fatalf("after channel delete: %s", s.Guilds["111"].State)
+	}
+}
+
+func TestPassiveUpdateForAnotherGuildIgnored(t *testing.T) {
+	r, g, _ := testRunner(t)
+	g.OnDispatch(dispatch("READY", `{"guilds":[]}`))
+	g.OnDispatch(dispatch("PASSIVE_UPDATE_V1", `{"guild_id":"555","channels":[]}`))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State != status.OKGuild {
+		t.Fatalf("after another guild's passive update: %+v", s.Guilds["111"])
+	}
+}
+
+// Every window's session sees every guild's dispatches, so a channel
+// deletion must mark only the guild that owns the channel.
+func TestChannelDeleteMarksOnlyItsGuild(t *testing.T) {
+	cfg := testConfig()
+	cfg.Watch = append(cfg.Watch, config.Watch{GuildID: "333", ChannelIDs: []string{"444"}})
+	r, _ := newTestRunner(t, cfg)
+	for _, g := range r.guilds {
+		g.OnDispatch(dispatch("CHANNEL_DELETE", `{"id":"444","guild_id":"333"}`))
+	}
+	r.machine.Tick()
+	s := r.machine.Snapshot()
+	if s.Guilds["111"].State == status.NeedsUser {
+		t.Fatalf("guild 111 marked for another guild's channel: %+v", s.Guilds["111"])
+	}
+	if s.Guilds["333"].State != status.NeedsUser || s.Guilds["333"].Reason != "channel_lost:444" {
+		t.Fatalf("guild 333 after its channel was deleted: %+v", s.Guilds["333"])
+	}
+}
+
+func TestGuildDeleteAndUnsupportedSocketNeedUser(t *testing.T) {
+	r, g, _ := testRunner(t)
+	g.OnSocketOpened("r1", gateway.CompressionZlib)
+	g.OnDispatch(dispatch("READY", `{"guilds":[]}`))
+	g.OnDispatch(dispatch("GUILD_DELETE", `{"id":"111","unavailable":true}`))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State == status.NeedsUser {
+		t.Fatalf("an outage (unavailable:true) is not a removal: %+v", s.Guilds["111"])
+	}
+	g.OnDispatch(dispatch("GUILD_DELETE", `{"id":"111","unavailable":false}`))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].Reason != "guild_lost" {
+		t.Fatalf("after guild delete: %+v", s.Guilds["111"])
+	}
+	r2, g2, _ := testRunner(t)
+	g2.OnUnsupportedSocket("r9", errors.New("gateway: unsupported encoding \"etf\""))
+	r2.machine.Tick()
+	if s := r2.machine.Snapshot(); s.Guilds["111"].State != status.NeedsUser || s.Guilds["111"].Reason != "unsupported_gateway" {
+		t.Fatalf("after unsupported socket: %+v", s.Guilds["111"])
+	}
+}
+
+func TestDecodeErrorDegradesGuild(t *testing.T) {
+	r, g, _ := testRunner(t)
+	g.OnDispatch(dispatch("READY", `{"guilds":[]}`))
+	g.OnDecodeError("r1", errors.New("gateway: corrupt stream"))
+	r.machine.Tick()
+	if s := r.machine.Snapshot(); s.Guilds["111"].State != status.Degraded {
+		t.Fatalf("after decode error: %+v", s.Guilds["111"])
+	}
+}
+
+func TestWindowLostClosesSessionAndQueuesReopen(t *testing.T) {
+	r, g, _ := testRunner(t)
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	r.register(g, win)
+	r.WebSocketCreated(win, "ws1", gatewayURL)
+	if !r.machine.Snapshot().Guilds["111"].SocketOpen {
+		t.Fatal("gateway socket creation not routed to the window's session")
+	}
+	r.WindowLost(win)
+	select {
+	case id := <-r.lost:
+		if id != "111" {
+			t.Fatalf("lost = %q", id)
+		}
+	default:
+		t.Fatal("WindowLost did not queue a reopen")
+	}
+	if r.sessionFor(win) != nil {
+		t.Fatal("lost window still routable")
+	}
+	if r.machine.Snapshot().Guilds["111"].SocketOpen {
+		t.Fatal("lost window's socket still reported open")
+	}
+}
+
+// Session.Close is terminal, so a reopened window must get a new session or
+// its gateway traffic would be dropped for good.
+func TestReopenedWindowDecodesWithFreshSession(t *testing.T) {
+	r, g, sub := testRunner(t)
+	first := &browser.Window{SessionID: "s1", Label: "111"}
+	r.register(g, first)
+	r.WindowLost(first)
+	<-r.lost
+	second := &browser.Window{SessionID: "s2", Label: "111"}
+	r.register(g, second)
+
+	msg := `{"op":0,"s":1,"t":"MESSAGE_CREATE","d":{"id":"1290000000000000003","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build"}}`
+	frames := zlibFrames(t, msg)
+	r.WebSocketCreated(first, "ws0", gatewayURL) // the lost window's traffic is dropped
+	r.WebSocketCreated(second, "ws1", gatewayURL)
+	for _, f := range frames {
+		r.WebSocketFrame(second, "ws1", 2, f, time.Now())
+	}
+	select {
+	case it := <-sub.C:
+		if it.Event == nil || it.Event.MessageID != "1290000000000000003" || len(it.Event.MatchedRules) != 1 {
+			t.Fatalf("item = %+v", it.Event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("message on the reopened window was not published")
+	}
+}
+
+func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
+	r, g, _ := testRunner(t)
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	r.register(g, win)
+	r.WebSocketCreated(win, "ws1", gatewayURL)
+	r.lost <- "111" // a reopen queued just before Chrome quit
+	r.resetWindows()
+	if r.sessionFor(win) != nil {
+		t.Fatal("window still routable after reset")
+	}
+	if r.machine.Snapshot().Guilds["111"].SocketOpen {
+		t.Fatal("socket still reported open after reset")
+	}
+	select {
+	case id := <-r.lost:
+		t.Fatalf("stale reopen of %q survived the reset", id)
+	default:
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// runConfig points Chrome at a path that does not exist, so no test can
+// ever start a real browser.
+func runConfig(t *testing.T) *config.Config {
+	cfg := testConfig()
+	cfg.API.Listen = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	cfg.Browser = config.Browser{
+		ChromePath: filepath.Join(t.TempDir(), "no-such-chrome"),
+		ProfileDir: t.TempDir(),
+		DebugPort:  freePort(t),
+	}
+	return cfg
+}
+
+func TestRunFatalWhenChromeCannotStart(t *testing.T) {
+	cfg := runConfig(t)
+	r, _ := newTestRunner(t, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := r.Run(ctx)
+	if !errors.Is(err, browser.ErrStart) || !strings.Contains(err.Error(), cfg.Browser.ChromePath) {
+		t.Fatalf("Run = %v; want ErrStart naming %s", err, cfg.Browser.ChromePath)
+	}
+}
+
+func healthState(addr string) (string, error) {
+	resp, err := http.Get("http://" + addr + "/health")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var h struct {
+		State string `json:"state"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&h)
+	return h.State, err
+}
+
+// While another Chrome holds the profile or another process holds the debug
+// port, the API keeps serving, the state is down, and Launch is not retried
+// on the 1 s backoff.
+func TestRunWaitsWhileChromeBusy(t *testing.T) {
+	t.Run("profile in use", func(t *testing.T) {
+		var probes atomic.Int32
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			probes.Add(1)
+			fmt.Fprint(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/x"}`)
+		}))
+		defer other.Close()
+		cfg := runConfig(t)
+		port := other.Listener.Addr().(*net.TCPAddr).Port
+		if err := os.WriteFile(filepath.Join(cfg.Browser.ProfileDir, "DevToolsActivePort"), fmt.Appendf(nil, "%d\n/devtools/browser/x\n", port), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertWaitsWhileBusy(t, cfg, probes.Load)
+	})
+	t.Run("debug port in use", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		var dials atomic.Int32
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				dials.Add(1)
+				c.Close()
+			}
+		}()
+		cfg := runConfig(t)
+		cfg.Browser.DebugPort = ln.Addr().(*net.TCPAddr).Port
+		assertWaitsWhileBusy(t, cfg, dials.Load)
+	})
+}
+
+func assertWaitsWhileBusy(t *testing.T, cfg *config.Config, attempts func() int32) {
+	t.Helper()
+	r, _ := newTestRunner(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, err := healthState(cfg.API.Listen)
+		if err == nil && state == "down" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("/health state = %q (err %v); want down", state, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(1500 * time.Millisecond) // past the first 1 s backoff step
+	if n := attempts(); n != 1 {
+		t.Fatalf("launch attempted %d times; a busy Chrome must be retried only after %s", n, profileBusyRetry)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run after cancel = %v; want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after ctx was cancelled")
+	}
+}

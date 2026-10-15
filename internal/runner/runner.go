@@ -1,0 +1,411 @@
+// Package runner wires every component into the running service: Chrome
+// windows feed gateway sessions, whose messages are normalised, tagged and
+// published to the hub, while the status machine drives reloads and
+// relaunches.
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"discord-watch/internal/api"
+	"discord-watch/internal/browser"
+	"discord-watch/internal/config"
+	"discord-watch/internal/event"
+	"discord-watch/internal/gateway"
+	"discord-watch/internal/hub"
+	"discord-watch/internal/rules"
+	"discord-watch/internal/status"
+)
+
+// relaunchBackoff is the wait before each Chrome relaunch; the last step
+// repeats.
+var relaunchBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second}
+
+const (
+	// windowSpacing keeps gateway IDENTIFYs apart: a user account gets one
+	// per 5 s, and a burst causes reconnect storms.
+	windowSpacing = 6 * time.Second
+	// profileBusyRetry is the wait while another Chrome owns the profile or
+	// another process owns the debug port.
+	profileBusyRetry = 30 * time.Second
+	// callTimeout bounds every CDP call: gateway backpressure can stall
+	// responses.
+	callTimeout = 10 * time.Second
+	// launchTimeout bounds Launch, which waits up to 30 s for the debug
+	// port and 5 s for DevToolsActivePort but sets no deadline of its own
+	// on its CDP dial and first call.
+	launchTimeout = 60 * time.Second
+)
+
+// Runner owns the watched guilds' windows and the pipeline behind them.
+type Runner struct {
+	cfg     *config.Config
+	log     *slog.Logger
+	rules   *rules.Set
+	hub     *hub.Hub
+	names   *gateway.Names
+	machine *status.Machine
+	guilds  map[string]*guildRun // by guild ID; fixed after New
+	// lost carries the guild IDs of lost windows from the Sink to
+	// runChrome, since Sink methods must not call Chrome.
+	lost chan string
+	// lastOpen is when the last window was opened, kept across relaunches
+	// so windowSpacing holds after a crash too. Only runChrome uses it.
+	lastOpen time.Time
+
+	mu        sync.Mutex
+	bySession map[string]*guildRun // by window session ID, while the window is open
+	channels  map[string]api.ChannelHealth
+	latencies []int64
+}
+
+func New(cfg *config.Config, rs *rules.Set, h *hub.Hub, log *slog.Logger) *Runner {
+	if log == nil {
+		log = slog.Default()
+	}
+	r := &Runner{cfg: cfg, log: log, rules: rs, hub: h, names: gateway.NewNames(),
+		guilds: map[string]*guildRun{}, lost: make(chan string, config.MaxGuilds),
+		bySession: map[string]*guildRun{}, channels: map[string]api.ChannelHealth{}}
+	var ids []string
+	for _, w := range cfg.Watch {
+		ids = append(ids, w.GuildID)
+		r.guilds[w.GuildID] = &guildRun{r: r, guildID: w.GuildID, channelID: w.ChannelIDs[0]}
+	}
+	r.machine = status.New(ids, time.Now, func(s event.Status) {
+		if s.Reasons == nil {
+			s.Reasons = []event.Reason{} // consumers get [], never null
+		}
+		log.Info("status", "state", s.State, "previous", s.Previous, "reasons", s.Reasons)
+		h.PublishStatus(s)
+	})
+	return r
+}
+
+func (r *Runner) health() api.Health {
+	snap := r.machine.Snapshot()
+	h := api.Health{Schema: event.Schema, BootID: r.hub.BootID(), State: string(snap.Overall), Since: snap.Since,
+		Reasons: snap.Reasons, Guilds: map[string]api.GuildHealth{}, Channels: map[string]api.ChannelHealth{},
+		Subscribers: r.hub.SubscriberCount()}
+	for id, g := range snap.Guilds {
+		h.Guilds[id] = api.GuildHealth{State: string(g.State), Reason: g.Reason, LastFrame: g.LastFrame, LastHeartbeatACK: g.LastHeartbeatACK}
+	}
+	r.mu.Lock()
+	for id, c := range r.channels {
+		h.Channels[id] = c
+	}
+	h.Latencies = append([]int64{}, r.latencies...)
+	r.mu.Unlock()
+	return h
+}
+
+// Run serves the API, then keeps Chrome and its windows running until ctx
+// ends, which returns nil. It returns an error when the API cannot start or
+// Chrome cannot be executed at all.
+func (r *Runner) Run(ctx context.Context) error {
+	// The handler is built first so a bad listen address leaks no listener.
+	handler, err := api.New(r.hub, r.rules.Known, r.health).Handler(r.cfg.API.Listen)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", r.cfg.API.Listen)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			r.log.Error("api server stopped", "err", err)
+		}
+	}()
+	defer srv.Close()
+	r.log.Info("api listening", "addr", r.cfg.API.Listen)
+
+	for attempt := 0; ; attempt++ {
+		err := r.runChrome(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, browser.ErrStart) {
+			return err // bad chromePath or permissions: fatal
+		}
+		r.machine.ChromeDown()
+		// Publish "down" now. A reload this Tick returns is moot: every
+		// window is reopened, freshly loaded, after the relaunch.
+		r.machine.Tick()
+		wait := relaunchBackoff[min(attempt, len(relaunchBackoff)-1)]
+		if errors.Is(err, browser.ErrProfileInUse) || errors.Is(err, browser.ErrPortInUse) {
+			// Another Chrome owns the profile (e.g. `discord-watch login`
+			// is still open) or another process owns the debug port. Never
+			// attach to either; wait for it to go away.
+			wait = profileBusyRetry
+			r.log.Error("chrome profile or debug port in use; waiting", "err", err, "in", wait)
+		} else {
+			r.log.Error("chrome session ended; relaunching", "err", err, "in", wait)
+		}
+		if !sleepCtx(ctx, wait) {
+			return nil
+		}
+	}
+}
+
+// runChrome launches Chrome and opens the windows, then runs until ctx
+// ends, Chrome or its CDP connection goes away, or a window cannot be
+// opened.
+func (r *Runner) runChrome(ctx context.Context) error {
+	lctx, cancel := context.WithTimeout(ctx, launchTimeout)
+	chrome, err := browser.Launch(lctx, browser.Options{
+		ChromePath: r.cfg.Browser.ChromePath, ProfileDir: r.cfg.Browser.ProfileDir, DebugPort: r.cfg.Browser.DebugPort})
+	cancel()
+	if err != nil {
+		return err
+	}
+	r.machine.ChromeUp()
+
+	// Run must be draining events before any window opens. The windows are
+	// forgotten only after Run has returned, so no Sink call can reach a
+	// session after it is closed.
+	runDone := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = chrome.Run(ctx, r)
+		close(runDone)
+	}()
+	defer func() {
+		chrome.Close() // ends the CDP connection too, which ends Run
+		<-runDone
+		r.resetWindows()
+	}()
+
+	// pending holds guilds waiting for a window; each opens windowSpacing
+	// after the one before.
+	var pending []string
+	for _, w := range r.cfg.Watch {
+		pending = append(pending, w.GuildID)
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if len(pending) > 0 && time.Since(r.lastOpen) >= windowSpacing {
+			id := pending[0]
+			pending = pending[1:]
+			r.lastOpen = time.Now()
+			if err := r.openGuildWindow(ctx, chrome, r.guilds[id]); err != nil {
+				// Chrome cannot close a single window, so one that failed to
+				// load cannot be replaced: relaunching resets them all.
+				return fmt.Errorf("open window for guild %s: %w", id, err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-chrome.Exited():
+			return fmt.Errorf("chrome exited: %s", exitStatus(chrome.ExitErr()))
+		case <-runDone:
+			return fmt.Errorf("cdp connection ended: %w", runErr)
+		case id := <-r.lost:
+			r.log.Warn("window lost (discarded, crashed or closed); reopening", "guild", id)
+			pending = append(pending, id)
+		case <-ticker.C:
+			// Tick consumes every reload it returns, so it runs here, where
+			// Chrome is up to carry them out, and not while waiting.
+			r.reload(ctx, chrome, r.machine.Tick())
+		}
+	}
+}
+
+// openGuildWindow opens a window at about:blank and registers it, so the
+// first gateway socket's creation is observed, then navigates to the
+// guild's parked channel.
+func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g *guildRun) error {
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	win, err := chrome.OpenWindow(cctx, g.guildID, "about:blank")
+	cancel()
+	if err != nil {
+		return err
+	}
+	r.register(g, win)
+	cctx, cancel = context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := chrome.Navigate(cctx, win, g.channelURL()); err != nil {
+		return err
+	}
+	r.log.Info("window opened", "guild", g.guildID, "url", g.channelURL())
+	return nil
+}
+
+// register makes win the guild's window, with a new gateway session.
+func (r *Runner) register(g *guildRun, win *browser.Window) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g.window, g.session = win, gateway.NewSession(g)
+	r.bySession[win.SessionID] = g
+}
+
+// reload reloads the windows the machine asks for. A guild without a window
+// is skipped: its pending open loads the page afresh anyway.
+func (r *Runner) reload(ctx context.Context, chrome *browser.Chrome, ids []string) {
+	for _, id := range ids {
+		r.mu.Lock()
+		win := r.guilds[id].window
+		r.mu.Unlock()
+		if win == nil {
+			continue
+		}
+		r.log.Warn("reloading window", "guild", id)
+		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		err := chrome.Reload(cctx, win)
+		cancel()
+		if err != nil {
+			r.log.Error("reload failed", "guild", id, "err", err)
+		}
+	}
+}
+
+// resetWindows forgets every window once Chrome is gone and Run has
+// returned. Sessions are closed outside r.mu: Close waits for the decode
+// goroutine, which may itself be waiting for r.mu in guildRun.message.
+func (r *Runner) resetWindows() {
+	r.mu.Lock()
+	var sessions []*gateway.Session
+	for _, g := range r.bySession {
+		sessions = append(sessions, g.session)
+		g.window, g.session = nil, nil
+	}
+	r.bySession = map[string]*guildRun{}
+	r.mu.Unlock()
+	for _, s := range sessions {
+		s.Close()
+	}
+	// A closed session reports no OnSocketClosed, and no Handler call can
+	// follow Close, so this is the last word until a new READY.
+	for id := range r.guilds {
+		r.machine.SocketClosed(id)
+	}
+	// Reopens queued for the old Chrome are moot: the next runChrome opens
+	// every window.
+	for {
+		select {
+		case <-r.lost:
+		default:
+			return
+		}
+	}
+}
+
+// sessionFor returns the gateway session of an open window, or nil.
+func (r *Runner) sessionFor(w *browser.Window) *gateway.Session {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := r.bySession[w.SessionID]; g != nil {
+		return g.session
+	}
+	return nil
+}
+
+// browser.Sink implementation: route to the window's gateway session.
+
+func (r *Runner) WebSocketCreated(w *browser.Window, id, socketURL string) {
+	if s := r.sessionFor(w); s != nil {
+		s.SocketCreated(id, socketURL)
+	}
+}
+
+func (r *Runner) WebSocketFrame(w *browser.Window, id string, opcode int, payload []byte, at time.Time) {
+	if s := r.sessionFor(w); s != nil {
+		s.Frame(id, opcode, payload, at)
+	}
+}
+
+// WebSocketFrameSent ignores sent frames: IDENTIFY and RESUME carry the
+// account token, and the runner needs nothing from them.
+func (r *Runner) WebSocketFrameSent(*browser.Window, string, int, []byte) {}
+
+func (r *Runner) WebSocketClosed(w *browser.Window, id string) {
+	if s := r.sessionFor(w); s != nil {
+		s.SocketClosed(id)
+	}
+}
+
+func (r *Runner) Navigated(w *browser.Window, pageURL string) {
+	r.log.Info("navigated", "guild", w.Label, "url", redactURL(pageURL))
+	// Later: map /login and verification URLs to machine.NeedsUser.
+}
+
+// RequestSent never logs the URL: its query string may carry a token.
+func (r *Runner) RequestSent(w *browser.Window, reqURL string) {
+	u, err := url.Parse(reqURL)
+	if err != nil {
+		return
+	}
+	if host := u.Hostname(); host == "hcaptcha.com" || strings.HasSuffix(host, ".hcaptcha.com") {
+		r.log.Warn("hcaptcha request observed", "guild", w.Label)
+		// Later: machine.NeedsUser(w.Label, "captcha"), with BringToFront
+		// queued to runChrome, since Sink methods must not call Chrome.
+	}
+}
+
+// WindowLost closes the lost window's session and queues a reopen for
+// runChrome; Sink methods must not call Chrome themselves.
+func (r *Runner) WindowLost(w *browser.Window) {
+	r.mu.Lock()
+	g := r.bySession[w.SessionID]
+	var s *gateway.Session
+	if g != nil {
+		delete(r.bySession, w.SessionID)
+		s = g.session
+		g.window, g.session = nil, nil
+	}
+	r.mu.Unlock()
+	if g == nil {
+		return
+	}
+	s.Close()
+	// A closed session reports no OnSocketClosed; report it here.
+	r.machine.SocketClosed(g.guildID)
+	select {
+	case r.lost <- g.guildID:
+	default:
+		// Never block the Run goroutine. A guild has at most one window,
+		// so the queue fills only if that invariant breaks.
+		r.log.Error("lost-window queue full; window will not be reopened until relaunch", "guild", g.guildID)
+	}
+}
+
+// redactURL drops the userinfo, query and fragment, which may carry tokens.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+// sleepCtx waits for d and reports false if ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// exitStatus describes how Chrome exited; ExitErr is nil for status 0.
+func exitStatus(err error) string {
+	if err == nil {
+		return "exit status 0"
+	}
+	return err.Error()
+}
