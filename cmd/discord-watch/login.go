@@ -76,6 +76,7 @@ func runLogin(args []string) error {
 		// dead window until Ctrl-C.
 		select {
 		case <-c.Exited():
+		case <-ctx.Done():
 		case <-time.After(2 * time.Second):
 			fmt.Fprintln(os.Stderr, "browser event loop ended:", err)
 		}
