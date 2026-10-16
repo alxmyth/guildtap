@@ -371,15 +371,49 @@ func TestReopenedWindowDecodesWithFreshSession(t *testing.T) {
 	}
 }
 
+// A window can be lost while OpenWindow is still returning it, before
+// register: WindowLost then has no session to close and no guild to reopen.
+// register must refuse the window and queue the reopen, or the guild would
+// stay without a window until Chrome next relaunched.
+func TestWindowLostBeforeRegisterIsReopened(t *testing.T) {
+	r, g, _ := testRunner(t)
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	r.WindowLost(win)
+	if r.register(g, win) {
+		t.Fatal("registered a window that was already lost")
+	}
+	if r.sessionFor(win) != nil {
+		t.Fatal("window lost before register is routable")
+	}
+	select {
+	case id := <-r.lost:
+		if id != "111" {
+			t.Fatalf("lost = %q", id)
+		}
+	default:
+		t.Fatal("no reopen queued for a window lost before register")
+	}
+	reopened := &browser.Window{SessionID: "s2", Label: "111"}
+	if !r.register(g, reopened) || r.sessionFor(reopened) == nil {
+		t.Fatal("the reopened window was not registered")
+	}
+}
+
 func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	r, g, _ := testRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
 	r.register(g, win)
 	r.WebSocketCreated(win, "ws1", gatewayURL)
 	r.lost <- "111" // a reopen queued just before Chrome quit
+	// Lost before register, by an open that then failed and so never
+	// registered it.
+	r.WindowLost(&browser.Window{SessionID: "s0", Label: "111"})
 	r.resetWindows()
 	if r.sessionFor(win) != nil {
 		t.Fatal("window still routable after reset")
+	}
+	if len(r.lostEarly) != 0 {
+		t.Fatalf("windows lost before register survived the reset: %v", r.lostEarly)
 	}
 	if r.machine.Snapshot().Guilds["111"].SocketOpen {
 		t.Fatal("socket still reported open after reset")
@@ -431,6 +465,37 @@ func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
 	}
 	if r.lastOpen.Before(returned) {
 		t.Fatalf("after a failed open, spacing runs from %v, before the open returned at %v", r.lastOpen, returned)
+	}
+}
+
+// The relaunch backoff climbs only through a crash loop: a Chrome session
+// that stayed up for stableRun starts it over, and a busy profile or debug
+// port, where Chrome never ran, leaves it where it was.
+func TestRelaunchWait(t *testing.T) {
+	crashed := errors.New("chrome exited: signal: killed")
+	portBusy := fmt.Errorf("%w (port 9222)", browser.ErrPortInUse)
+	profileBusy := fmt.Errorf("%w (debug port 9222)", browser.ErrProfileInUse)
+	step := 0
+	for i, tt := range []struct {
+		up   time.Duration
+		err  error
+		want time.Duration
+	}{
+		{0, crashed, time.Second},
+		{time.Second, crashed, 2 * time.Second},
+		{0, portBusy, profileBusyRetry},
+		{30 * time.Second, crashed, 5 * time.Second}, // the busy wait took no step
+		{0, crashed, 10 * time.Second},
+		{0, crashed, 10 * time.Second}, // the last step repeats
+		{stableRun, crashed, time.Second},
+		{0, profileBusy, profileBusyRetry},
+		{stableRun - time.Second, crashed, 2 * time.Second},
+	} {
+		var wait time.Duration
+		wait, step = relaunchWait(step, tt.up, tt.err)
+		if wait != tt.want {
+			t.Fatalf("relaunch %d, after %s up ending with %q: wait %s, want %s", i, tt.up, tt.err, wait, tt.want)
+		}
 	}
 }
 
@@ -553,5 +618,37 @@ func assertWaitsWhileBusy(t *testing.T, cfg *config.Config, attempts func() int3
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after ctx was cancelled")
+	}
+}
+
+// An API server that stops serving ends Run, and Chrome with it, rather
+// than leave the service running without its API.
+func TestRunEndsWhenAPIStopsServing(t *testing.T) {
+	cfg := runConfig(t)
+	// Something holds the debug port, so Run waits profileBusyRetry between
+	// launches rather than failing at once on the missing Chrome.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	cfg.Browser.DebugPort = busy.Addr().(*net.TCPAddr).Port
+	r, _ := newTestRunner(t, cfg)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close() // its socket is gone, so Serve fails rather than shutting down
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.serve(ctx, ln, http.NotFoundHandler()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errAPIStopped) || !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("Run = %v; want the API server's failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept going after the API server stopped serving")
 	}
 }
