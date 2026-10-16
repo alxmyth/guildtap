@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,6 +55,15 @@ func newLoggedRunner(t *testing.T, cfg *config.Config, log *slog.Logger) (*Runne
 	t.Cleanup(r.resetWindows) // stops the decode goroutines of any open session
 	sub, _ := h.Subscribe("", hub.Filter{})
 	return r, sub
+}
+
+// capturedRunner is a test Runner whose log is captured at debug level, as
+// JSON, the way `run --debug` writes it.
+func capturedRunner(t *testing.T) (*Runner, *bytes.Buffer) {
+	t.Helper()
+	var logs bytes.Buffer
+	r, _ := newLoggedRunner(t, testConfig(), slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	return r, &logs
 }
 
 func testRunner(t *testing.T) (*Runner, *guildRun, *hub.Subscriber) {
@@ -209,8 +219,7 @@ func TestGuildDeleteAndUnsupportedSocketNeedUser(t *testing.T) {
 // *url.Error quoting the whole URL, token included. Nothing from the URL may
 // reach the log, while an unsupported encoding is still named there.
 func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
-	var logs bytes.Buffer
-	r, _ := newLoggedRunner(t, testConfig(), slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r, logs := capturedRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
 	r.register(r.guilds["111"], win)
 	r.WebSocketCreated(win, "ws1", "wss://gateway.discord.gg/x%zz?encoding=json&v=9&compress=zlib-stream&token=LEAK-SOCK")
@@ -231,6 +240,71 @@ func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
 	r.WebSocketCreated(win, "ws2", "wss://gateway.discord.gg/?encoding=etf&v=9&compress=zlib-stream")
 	if out := logs.String(); !strings.Contains(out, `unsupported encoding \"etf\"`) {
 		t.Fatalf("log does not name the unsupported encoding:\n%s", out)
+	}
+}
+
+// Sent frames carry the account token (IDENTIFY, RESUME), and page and
+// request URLs can carry tokens in their userinfo, query or fragment: none
+// of it may reach the log. Navigations are still logged, by scheme, host
+// and path.
+func TestSinkLogsNoSecrets(t *testing.T) {
+	r, logs := capturedRunner(t)
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	r.register(r.guilds["111"], win)
+	r.WebSocketFrameSent(win, "ws1", 1, []byte(`{"op":2,"d":{"token":"LEAK-IDENTIFY","properties":{"os":"Mac OS X"}}}`))
+	r.WebSocketFrameSent(win, "ws1", 1, []byte(`{"op":6,"d":{"token":"LEAK-RESUME","session_id":"LEAK-SESSION","seq":1}}`))
+	r.Navigated(win, "https://LEAK-USER:LEAK-PASS@discord.com/login?redirect_to=%2Fchannels&token=LEAK-QUERY#LEAK-FRAGMENT")
+	r.Navigated(win, "https://discord.com/reset#token=LEAK-RESET")
+	r.Navigated(win, "https://discord.com/%zz?token=LEAK-UNPARSABLE-PAGE")
+	r.RequestSent(win, "https://discord.com/api/v9/users/@me?token=LEAK-REQUEST")
+	r.RequestSent(win, "https://api.hcaptcha.com/getcaptcha/site-key?s=LEAK-CAPTCHA#LEAK-CAPTCHA-FRAGMENT")
+	r.RequestSent(win, "https://discord.com/%zz?token=LEAK-UNPARSABLE-REQUEST")
+	out := logs.String()
+	if strings.Contains(out, "LEAK") {
+		t.Fatalf("log carries a secret:\n%s", out)
+	}
+	for _, want := range []string{`"url":"https://discord.com/login"`, `"url":"https://discord.com/reset"`, "hcaptcha request observed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// The captcha warning goes by the request's host, never by hcaptcha.com
+// appearing elsewhere in the URL.
+func TestHCaptchaWarningMatchesHost(t *testing.T) {
+	r, logs := capturedRunner(t)
+	win := &browser.Window{SessionID: "s1", Label: "111"}
+	for _, tt := range []struct {
+		url  string
+		warn bool
+	}{
+		{"https://hcaptcha.com/1/api.js?render=explicit", true},
+		{"https://newassets.hcaptcha.com/captcha/v1/hcaptcha.js", true},
+		{"https://evil.example/?next=hcaptcha.com", false},
+		{"https://discord.com/api/v9/science?ref=hcaptcha.com", false},
+		{"https://hcaptcha.com.example.net/1/api.js", false},
+		{"https://nothcaptcha.com/1/api.js", false},
+		{"https://hcaptcha.com@evil.example/", false},
+	} {
+		logs.Reset()
+		r.RequestSent(win, tt.url)
+		if warned := strings.Contains(logs.String(), "hcaptcha request observed"); warned != tt.warn {
+			t.Errorf("RequestSent(%q) warned = %v, want %v", tt.url, warned, tt.warn)
+		}
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for _, tt := range []struct{ raw, want string }{
+		{"https://LEAK-USER:LEAK-PASS@discord.com/login?token=LEAK-QUERY#LEAK-FRAGMENT", "https://discord.com/login"},
+		{"https://discord.com/channels/111/222?", "https://discord.com/channels/111/222"},
+		{"about:blank", "about:blank"},
+		{"https://discord.com/%zz?token=LEAK-QUERY", ""}, // does not parse
+	} {
+		if got := redactURL(tt.raw); got != tt.want {
+			t.Errorf("redactURL(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
 	}
 }
 
@@ -314,6 +388,49 @@ func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	case id := <-r.lost:
 		t.Fatalf("stale reopen of %q survived the reset", id)
 	default:
+	}
+}
+
+// windowSpacing runs from when an open returned, its navigation included:
+// measured from its start, a slow open (a cold Chrome) would bring the next
+// navigation, and so its gateway IDENTIFY, closer than windowSpacing.
+func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
+	cfg := testConfig()
+	cfg.Watch = append(cfg.Watch, config.Watch{GuildID: "333", ChannelIDs: []string{"444"}})
+	r, _ := newTestRunner(t, cfg)
+	var opened []string
+	var returned time.Time
+	slowOpen := func(err error) func(*guildRun) error {
+		return func(g *guildRun) error {
+			opened = append(opened, g.guildID)
+			time.Sleep(20 * time.Millisecond)
+			returned = time.Now()
+			return err
+		}
+	}
+
+	pending, err := r.openNext([]string{"111", "333"}, slowOpen(nil))
+	if err != nil || !slices.Equal(opened, []string{"111"}) || !slices.Equal(pending, []string{"333"}) {
+		t.Fatalf("first open: opened %v, pending %v, err %v", opened, pending, err)
+	}
+	if r.lastOpen.Before(returned) {
+		t.Fatalf("spacing runs from %v, before the open returned at %v", r.lastOpen, returned)
+	}
+	// A user account gets one IDENTIFY per 5 s.
+	r.lastOpen = time.Now().Add(-5 * time.Second)
+	if pending, err = r.openNext(pending, slowOpen(nil)); err != nil || len(opened) != 1 || !slices.Equal(pending, []string{"333"}) {
+		t.Fatalf("opened again 5 s after an open returned: opened %v, pending %v, err %v", opened, pending, err)
+	}
+
+	// A failed open restarts the spacing too, which carries it across the
+	// relaunch the failure causes.
+	r.lastOpen = time.Now().Add(-windowSpacing)
+	_, err = r.openNext(pending, slowOpen(errors.New("browser: navigate: net::ERR_INTERNET_DISCONNECTED")))
+	if err == nil || !strings.Contains(err.Error(), "guild 333") || !slices.Equal(opened, []string{"111", "333"}) {
+		t.Fatalf("failed open: opened %v, err %v", opened, err)
+	}
+	if r.lastOpen.Before(returned) {
+		t.Fatalf("after a failed open, spacing runs from %v, before the open returned at %v", r.lastOpen, returned)
 	}
 }
 

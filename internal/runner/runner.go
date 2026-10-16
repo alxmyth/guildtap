@@ -58,8 +58,9 @@ type Runner struct {
 	// lost carries the guild IDs of lost windows from the Sink to
 	// runChrome, since Sink methods must not call Chrome.
 	lost chan string
-	// lastOpen is when the last window was opened, kept across relaunches
-	// so windowSpacing holds after a crash too. Only runChrome uses it.
+	// lastOpen is when the last window open returned, its navigation
+	// included, kept across relaunches so windowSpacing holds after a crash
+	// too. Only the runChrome goroutine uses it.
 	lastOpen time.Time
 
 	mu        sync.Mutex
@@ -186,23 +187,19 @@ func (r *Runner) runChrome(ctx context.Context) error {
 	}()
 
 	// pending holds guilds waiting for a window; each opens windowSpacing
-	// after the one before.
+	// after the open before it returned.
 	var pending []string
 	for _, w := range r.cfg.Watch {
 		pending = append(pending, w.GuildID)
 	}
+	open := func(g *guildRun) error { return r.openGuildWindow(ctx, chrome, g) }
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		if len(pending) > 0 && time.Since(r.lastOpen) >= windowSpacing {
-			id := pending[0]
-			pending = pending[1:]
-			r.lastOpen = time.Now()
-			if err := r.openGuildWindow(ctx, chrome, r.guilds[id]); err != nil {
-				// Chrome cannot close a single window, so one that failed to
-				// load cannot be replaced: relaunching resets them all.
-				return fmt.Errorf("open window for guild %s: %w", id, err)
-			}
+		if pending, err = r.openNext(pending, open); err != nil {
+			// Chrome cannot close a single window, so one that failed to
+			// load cannot be replaced: relaunching resets them all.
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -220,6 +217,26 @@ func (r *Runner) runChrome(ctx context.Context) error {
 			r.reload(ctx, chrome, r.machine.Tick())
 		}
 	}
+}
+
+// openNext opens the first pending guild's window with open once
+// windowSpacing has passed since the previous open returned, and returns
+// the guilds still pending.
+func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]string, error) {
+	if len(pending) == 0 || time.Since(r.lastOpen) < windowSpacing {
+		return pending, nil
+	}
+	id := pending[0]
+	err := open(r.guilds[id])
+	// Spacing runs from the end of the open, navigation included: from its
+	// start, a slow open (a cold Chrome) would bring the next navigation,
+	// and so its IDENTIFY, closer than windowSpacing. A failed open counts
+	// too, so the spacing holds across the relaunch it causes.
+	r.lastOpen = time.Now()
+	if err != nil {
+		return nil, fmt.Errorf("open window for guild %s: %w", id, err)
+	}
+	return pending[1:], nil
 }
 
 // openGuildWindow opens a window at about:blank and registers it, so the
