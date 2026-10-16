@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"discord-watch/internal/browser"
 	"discord-watch/internal/gateway"
 	"discord-watch/internal/snowflake"
 )
@@ -96,6 +98,8 @@ func TestSentFrameEvidenceSkipsNonGatewayFrames(t *testing.T) {
 		{"binary frame", 2, `{"op":2,"d":{"token":"SECRET-TOKEN"}}`},
 		{"not json", 1, `SECRET-TOKEN`},
 		{"non-numeric op", 1, `{"op":"init","encoded_public_key":"SECRET-KEY"}`},
+		{"no op", 1, `{}`},
+		{"null op", 1, `{"op":null,"d":{"token":"SECRET-TOKEN"}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -198,6 +202,120 @@ func TestHCaptchaEvidenceMatchesOnHost(t *testing.T) {
 		if _, _, ok := hcaptchaEvidence("1000", tt.url); ok != tt.want {
 			t.Errorf("hcaptchaEvidence(%q) recorded = %v, want %v", tt.url, ok, tt.want)
 		}
+	}
+}
+
+func TestNavigationEvidenceDropsQueryAndFragment(t *testing.T) {
+	tests := []struct{ url, want string }{
+		{"https://discord.com/reset?token=SECRET-QUERY#token=SECRET-FRAGMENT", "https://discord.com/reset"},
+		{"https://discord.com/verify#token=SECRET-FRAGMENT?x=SECRET", "https://discord.com/verify"},
+		{"https://discord.com/channels/1000/2000", "https://discord.com/channels/1000/2000"},
+		{"about:blank", "about:blank"},
+	}
+	for _, tt := range tests {
+		rec, line := navigationEvidence("1000", tt.url)
+		if got, want := recordKeys(rec), []string{"event", "url", "window"}; !slices.Equal(got, want) {
+			t.Errorf("record keys = %v, want %v", got, want)
+		}
+		if rec["url"] != tt.want || line != "[1000] navigated: "+tt.want {
+			t.Errorf("navigationEvidence(%q) = %v, %q; want url %q", tt.url, rec["url"], line, tt.want)
+		}
+		assertRedacted(t, rec, line)
+	}
+}
+
+func TestSummaryEvidenceAges(t *testing.T) {
+	now := time.Now()
+	rec, line := summaryEvidence("1000", 0, map[string]int{}, time.Time{}, time.Time{}, now)
+	if b := encode(t, rec); !strings.Contains(b, `"lastFrameAgeS":null`) || !strings.Contains(b, `"lastAckAgeS":null`) {
+		t.Errorf("before any frame or ACK the ages must be null, got %s", b)
+	}
+	if !strings.Contains(line, "lastFrame=never lastACK=never") {
+		t.Errorf("line %q does not say never", line)
+	}
+	rec, line = summaryEvidence("1000", 3, map[string]int{"MESSAGE_CREATE": 1}, now.Add(-2*time.Second), now.Add(-30*time.Second), now)
+	if rec["lastFrameAgeS"] != 2.0 || rec["lastAckAgeS"] != 30.0 {
+		t.Errorf("ages = %v, %v; want 2, 30", rec["lastFrameAgeS"], rec["lastAckAgeS"])
+	}
+	if !strings.Contains(line, "frames=3 lastFrame=2s ago lastACK=30s ago") {
+		t.Errorf("line %q lacks the ages", line)
+	}
+}
+
+// readRecords returns the JSONL records written to path.
+func readRecords(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatalf("record %q: %v", l, err)
+		}
+		recs = append(recs, rec)
+	}
+	return recs
+}
+
+func TestLostWindowGetsOneLastSummary(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "spike-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out := &jsonlWriter{f: f}
+	sw := &spikeWindow{label: "1000", out: out, types: map[string]int{}}
+	sw.session = gateway.NewSession(sw)
+	sink := &spikeSink{windows: map[string]*spikeWindow{"s1": sw}, out: out}
+
+	sw.OnFrame(time.Now())
+	if !sw.summarize(time.Now()) {
+		t.Fatal("live window dropped from the summaries")
+	}
+	sw.OnFrame(time.Now())
+	sink.WindowLost(&browser.Window{Label: "1000", SessionID: "s1"})
+	if sw.summarize(time.Now()) {
+		t.Error("lost window kept in the summaries")
+	}
+	var frames []any
+	for _, rec := range readRecords(t, f.Name()) {
+		if rec["event"] == "summary" {
+			frames = append(frames, rec["frames"])
+		}
+	}
+	// The last summary still counts the frame that arrived before the loss.
+	if !slices.Equal(frames, []any{1.0, 1.0}) {
+		t.Errorf("summary frames = %v, want [1 1]", frames)
+	}
+}
+
+func TestUnsupportedSocketKeepsTheURLOut(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "spike-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sw := &spikeWindow{label: "1000", out: &jsonlWriter{f: f}, types: map[string]int{}}
+	_, parseErr := gateway.ParseSocketURL("wss://gateway.discord.gg/%zz?token=SECRET-TOKEN")
+	_, encErr := gateway.ParseSocketURL("wss://gateway.discord.gg/?encoding=etf&v=9&compress=zlib-stream")
+	if parseErr == nil || encErr == nil {
+		t.Fatalf("fixture URLs parsed: %v, %v", parseErr, encErr)
+	}
+	sw.OnUnsupportedSocket("r1", parseErr)
+	sw.OnUnsupportedSocket("r2", encErr)
+	recs := readRecords(t, f.Name())
+	if len(recs) != 2 {
+		t.Fatalf("got %d records, want 2", len(recs))
+	}
+	if b := encode(t, recs[0]); strings.Contains(b, secret) || recs[0]["error"] != errSocketURL.Error() {
+		t.Errorf("parse error record = %s, want error %q and no URL", b, errSocketURL)
+	}
+	// Errors that name the unsupported encoding are kept: they say what to fix.
+	if recs[1]["error"] != encErr.Error() {
+		t.Errorf("encoding error = %v, want %q", recs[1]["error"], encErr)
 	}
 }
 

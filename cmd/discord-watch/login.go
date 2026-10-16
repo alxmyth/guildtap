@@ -65,9 +65,20 @@ func runLogin(args []string) error {
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
-		// Unlike spike, an error is not reported: Run also ends with one
-		// when Chrome exits, which is how a login normally ends.
-		_ = c.Run(ctx, loginSink{})
+		err := c.Run(ctx, loginSink{})
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		// Run also ends with an error when Chrome exits, which is how a
+		// login normally ends, and its socket can drop a moment before the
+		// process is reaped. Only a loop that dies under a Chrome that
+		// stays up is worth a message: the user would otherwise wait on a
+		// dead window until Ctrl-C.
+		select {
+		case <-c.Exited():
+		case <-time.After(2 * time.Second):
+			fmt.Fprintln(os.Stderr, "browser event loop ended:", err)
+		}
 	}()
 	// As in spike: stop routing events before quitting Chrome.
 	defer func() {

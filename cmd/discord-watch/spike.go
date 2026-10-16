@@ -47,7 +47,7 @@ type spikeWindow struct {
 	lastACK   time.Time
 	lastFrame time.Time
 	types     map[string]int
-	lost      bool // set by WindowLost: the next summary is the window's last
+	lost      bool // set by WindowLost once no handler can still count: the next summary is the window's last
 }
 
 type jsonlWriter struct {
@@ -126,7 +126,8 @@ func dispatchEvidence(label string, d gateway.Dispatch) (rec map[string]any, lin
 
 // summarize prints and writes the window's summary of the last minute, then
 // resets its counters. It reports false once the window is lost: that
-// summary, covering the frames before the loss, is the window's last.
+// summary is the window's last. The frames before the loss are in it, or in
+// the one before it when a tick landed between the loss and the mark.
 func (w *spikeWindow) summarize(now time.Time) (keep bool) {
 	w.mu.Lock()
 	rec, line := summaryEvidence(w.label, w.frames, w.types, w.lastFrame, w.lastACK, now)
@@ -289,8 +290,8 @@ func (s *spikeSink) WindowLost(w *browser.Window) {
 	if sw != nil {
 		sw.session.Close()
 		// Marked only once Close has returned and no handler can still
-		// count, so the window's last summary holds every frame before the
-		// loss.
+		// count, so every frame before the loss reaches a summary before
+		// the window drops out.
 		sw.mu.Lock()
 		sw.lost = true
 		sw.mu.Unlock()
@@ -463,8 +464,9 @@ func runSpike(args []string) error {
 		case <-c.Exited():
 			return fmt.Errorf("chrome exited: %v", c.ExitErr())
 		case <-ticker.C:
-			// A lost window drops out after its last summary, rather than
-			// reporting zero frames until the spike ends.
+			// A lost window drops out at the first summary after it is
+			// marked, rather than reporting zero frames until the spike
+			// ends.
 			now := time.Now()
 			kept := all[:0]
 			for _, sw := range all {
