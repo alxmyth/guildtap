@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -37,47 +38,62 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// runFakeChrome imitates Chrome as Launch sees it. Modes:
-//   - exit0: exit 0 at once, as a Chrome handing off to a running one does
-//   - serve: write DevToolsActivePort and serve the debug port until SIGTERM
-//   - ignore-term: serve, ignoring SIGTERM
-//   - wrong-port-file: serve, but write a DevToolsActivePort naming another port
+// runFakeChrome imitates fixed-port Chrome: it announces its debugger on
+// stderr and does not write DevToolsActivePort. Failure modes exercise startup
+// ownership checks and cleanup without depending on a real browser.
 func runFakeChrome(mode string, args []string) {
 	// Lifetime cap: a fake orphaned by a crashed test run exits on its own.
 	go func() {
 		time.Sleep(time.Minute)
 		os.Exit(4)
 	}()
-	var port, dir string
+	var port string
 	for _, a := range args {
 		if v, ok := strings.CutPrefix(a, "--remote-debugging-port="); ok {
 			port = v
 		}
-		if v, ok := strings.CutPrefix(a, "--user-data-dir="); ok {
-			dir = v
-		}
 	}
-	filePort := port
 	switch mode {
 	case "exit0":
 		return
-	case "serve":
+	case "exit1":
+		os.Exit(1)
+	case "inherited-stderr":
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), fakeChromeEnv+"=hold-stderr")
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		return
+	case "hold-stderr":
+		time.Sleep(4 * time.Second)
+		return
 	case "ignore-term":
 		signal.Ignore(syscall.SIGTERM)
-	case "wrong-port-file":
-		filePort = "1"
-	default:
-		fmt.Fprintf(os.Stderr, "fake chrome: unknown mode %q\n", mode)
-		os.Exit(2)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake chrome:", err)
 		os.Exit(3)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(filePort+"\n/devtools/browser/fake\n"), 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "fake chrome:", err)
-		os.Exit(3)
+	endpoint := "ws://127.0.0.1:" + port + "/devtools/browser/x"
+	switch mode {
+	case "serve", "ignore-term":
+		fmt.Fprintln(os.Stderr, debuggerPrefix+endpoint)
+	case "fragmented":
+		fmt.Fprint(os.Stderr, strings.Repeat("noise", 2000)+"\n")
+		fmt.Fprint(os.Stderr, "discard this diagnostic\nDevTools listen")
+		fmt.Fprintln(os.Stderr, "ing on "+endpoint)
+	case "wrong-guid":
+		fmt.Fprintln(os.Stderr, debuggerPrefix+strings.TrimSuffix(endpoint, "x")+"other")
+	case "wrong-port":
+		fmt.Fprintln(os.Stderr, debuggerPrefix+"ws://127.0.0.1:1/devtools/browser/x")
+	case "no-announcement":
+		fmt.Fprintln(os.Stderr, "unrelated Chrome diagnostics")
+	default:
+		fmt.Fprintf(os.Stderr, "fake chrome: unknown mode %q\n", mode)
+		os.Exit(2)
 	}
 	http.Serve(ln, cdpHandler(&recorder{}, ""))
 }
@@ -434,7 +450,7 @@ func launchFake(t *testing.T, mode string) (*Chrome, error) {
 	defer cancel()
 	c, err := Launch(ctx, Options{ChromePath: os.Args[0], ProfileDir: t.TempDir(), DebugPort: freePort(t)})
 	if c != nil {
-		t.Cleanup(func() { c.cmd.Process.Kill() })
+		t.Cleanup(func() { c.Close() })
 	}
 	return c, err
 }
@@ -464,10 +480,83 @@ func TestLaunchExitBeforeDebugPort(t *testing.T) {
 	}
 }
 
-func TestLaunchWrongPortFile(t *testing.T) {
-	_, err := launchFake(t, "wrong-port-file")
-	if err == nil || !strings.Contains(err.Error(), "not this Chrome") {
-		t.Fatalf("err = %v, want a DevToolsActivePort mismatch", err)
+func TestLaunchRejectsWrongEndpoint(t *testing.T) {
+	for _, mode := range []string{"wrong-guid", "wrong-port"} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := launchFake(t, mode)
+			if err == nil || !strings.Contains(err.Error(), "debugger") {
+				t.Fatalf("err = %v, want debugger attestation failure", err)
+			}
+		})
+	}
+}
+
+func TestLaunchFragmentedAnnouncement(t *testing.T) {
+	c, err := launchFake(t, "fragmented")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchEarlyFailure(t *testing.T) {
+	_, err := launchFake(t, "exit1")
+	if err == nil || errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("err = %v, want early process failure", err)
+	}
+}
+
+func TestLaunchInheritedStderr(t *testing.T) {
+	start := time.Now()
+	_, err := launchFake(t, "inherited-stderr")
+	if !errors.Is(err, ErrProfileInUse) {
+		t.Fatalf("err = %v, want profile handoff", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("startup waited for descendant to release stderr")
+	}
+}
+
+func TestLaunchCancellation(t *testing.T) {
+	t.Setenv(fakeChromeEnv, "no-announcement")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	port := freePort(t)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := Launch(ctx, Options{ChromePath: os.Args[0], ProfileDir: dir, DebugPort: port})
+		finished <- err
+	}()
+	// Cancel only once the child is running and serving, so this tests cleanup
+	// after startup rather than just rejecting an already canceled context.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 50*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context cancellation", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Launch did not stop on cancellation")
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+	if err == nil {
+		conn.Close()
+		t.Fatal("fake still serves after canceled Launch")
 	}
 }
 
