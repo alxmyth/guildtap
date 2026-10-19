@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/client"
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 type testClock struct {
@@ -34,16 +33,16 @@ func fixture() (Options, *testClock) {
 	clock := &testClock{at: time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)}
 	return Options{
 		GuildID: "owned-guild", ChannelID: "owned-channel", AuthorIDs: []string{"trusted-author"},
-		URL: "https://approved.example/", MaxAge: time.Minute, Cooldown: time.Second,
+		URL: "https://example.com/", MaxAge: time.Minute, Cooldown: time.Second,
 		Timeout: time.Second, QueueSize: 2, Now: clock.now,
 	}, clock
 }
 
-func message(clock *testClock, id string) client.Message {
-	return client.Message{
+func message(clock *testClock, id string) event.Message {
+	return event.Message{
 		MessageID: id, CreatedAt: clock.now(),
 		Guild: event.Ref{ID: "owned-guild"}, Channel: event.Ref{ID: "owned-channel"},
-		Author: event.Author{ID: "trusted-author"}, Links: []string{"https://approved.example/"},
+		Author: event.Author{ID: "trusted-author"}, Links: []string{"https://example.com/"},
 	}
 }
 
@@ -93,41 +92,41 @@ func stopped(t *testing.T, done <-chan error) error {
 func TestAdmissionBoundaries(t *testing.T) {
 	tests := []struct {
 		name   string
-		change func(*client.Message, *time.Time)
+		change func(*event.Message, *time.Time)
 		status string
 	}{
-		{"guild", func(m *client.Message, _ *time.Time) { m.Guild.ID = "build-guild" }, "rejected"},
-		{"channel", func(m *client.Message, _ *time.Time) { m.Channel.ID = "build-channel" }, "rejected"},
-		{"author", func(m *client.Message, _ *time.Time) { m.Author.ID = "another-member" }, "rejected"},
-		{"replay", func(m *client.Message, _ *time.Time) { m.Replayed = true }, "rejected"},
-		{"missing ID", func(m *client.Message, _ *time.Time) { m.MessageID = "" }, "rejected"},
-		{"missing creation", func(m *client.Message, _ *time.Time) { m.CreatedAt = time.Time{} }, "rejected"},
-		{"missing receipt", func(_ *client.Message, at *time.Time) { *at = time.Time{} }, "rejected"},
-		{"old", func(m *client.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(-time.Minute - time.Nanosecond) }, "stale"},
-		{"future creation", func(m *client.Message, _ *time.Time) {
+		{"guild", func(m *event.Message, _ *time.Time) { m.Guild.ID = "build-guild" }, "rejected"},
+		{"channel", func(m *event.Message, _ *time.Time) { m.Channel.ID = "build-channel" }, "rejected"},
+		{"author", func(m *event.Message, _ *time.Time) { m.Author.ID = "another-member" }, "rejected"},
+		{"replay", func(m *event.Message, _ *time.Time) { m.Replayed = true }, "rejected"},
+		{"missing ID", func(m *event.Message, _ *time.Time) { m.MessageID = "" }, "rejected"},
+		{"missing creation", func(m *event.Message, _ *time.Time) { m.CreatedAt = time.Time{} }, "rejected"},
+		{"missing receipt", func(_ *event.Message, at *time.Time) { *at = time.Time{} }, "rejected"},
+		{"old", func(m *event.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(-time.Minute - time.Nanosecond) }, "stale"},
+		{"future creation", func(m *event.Message, _ *time.Time) {
 			m.CreatedAt = m.CreatedAt.Add(futureTolerance + time.Nanosecond)
 		}, "rejected"},
-		{"future receipt", func(_ *client.Message, at *time.Time) { *at = at.Add(futureTolerance + time.Nanosecond) }, "rejected"},
-		{"missing URL", func(m *client.Message, _ *time.Time) { m.Links = nil }, "rejected"},
-		{"first URL untrusted", func(m *client.Message, _ *time.Time) {
-			m.Links = []string{"https://evil.example/", "https://approved.example/"}
+		{"future receipt", func(_ *event.Message, at *time.Time) { *at = at.Add(futureTolerance + time.Nanosecond) }, "rejected"},
+		{"missing URL", func(m *event.Message, _ *time.Time) { m.Links = nil }, "rejected"},
+		{"first URL untrusted", func(m *event.Message, _ *time.Time) {
+			m.Links = []string{"https://evil.example/", "https://example.com/"}
 		}, "accepted"},
-		{"normalization", func(m *client.Message, _ *time.Time) { m.Links = []string{"HTTPS://APPROVED.EXAMPLE"} }, "accepted"},
-		{"clock tolerance", func(m *client.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(futureTolerance) }, "accepted"},
-		{"freshness boundary", func(m *client.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(-time.Minute) }, "accepted"},
+		{"normalization", func(m *event.Message, _ *time.Time) { m.Links = []string{"HTTPS://EXAMPLE.COM"} }, "accepted"},
+		{"clock tolerance", func(m *event.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(futureTolerance) }, "accepted"},
+		{"freshness boundary", func(m *event.Message, _ *time.Time) { m.CreatedAt = m.CreatedAt.Add(-time.Minute) }, "accepted"},
 	}
 	for _, candidate := range []string{
-		"http://approved.example/", "https://approved.example.evil.example/", "https://approved.example@evil.example/",
-		"https://name@approved.example/", "https://approved.example:443/", "https://approved.example:/",
-		"https://approved.example/?next=evil", "https://approved.example/?", "https://approved.example/#fragment",
-		"https://approved.example/#", " https://approved.example/", "https://approved.example/other",
+		"http://example.com/", "https://example.com.evil.example/", "https://example.com@evil.example/",
+		"https://name@example.com/", "https://example.com:443/", "https://example.com:/",
+		"https://example.com/?next=evil", "https://example.com/?", "https://example.com/#fragment",
+		"https://example.com/#", " https://example.com/", "https://example.com/other",
 	} {
 		link := candidate
 		tests = append(tests, struct {
 			name   string
-			change func(*client.Message, *time.Time)
+			change func(*event.Message, *time.Time)
 			status string
-		}{link, func(m *client.Message, _ *time.Time) { m.Links = []string{link} }, "rejected"})
+		}{link, func(m *event.Message, _ *time.Time) { m.Links = []string{link} }, "rejected"})
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -148,8 +147,8 @@ func TestInvalidConfiguration(t *testing.T) {
 		func(o *Options) { o.ChannelID = "" },
 		func(o *Options) { o.AuthorIDs = nil },
 		func(o *Options) { o.AuthorIDs = []string{""} },
-		func(o *Options) { o.URL = "http://approved.example/" },
-		func(o *Options) { o.URL = "https://approved.example/?token=secret" },
+		func(o *Options) { o.URL = "http://example.com/" },
+		func(o *Options) { o.URL = "https://example.com/?token=secret" },
 		func(o *Options) { o.MaxAge = 0 },
 		func(o *Options) { o.Cooldown = -time.Second },
 		func(o *Options) { o.Timeout = 0 },
@@ -218,7 +217,7 @@ func TestQueuedMessagesRecheckFreshnessAndCooldown(t *testing.T) {
 		options, clock := fixture()
 		var calls atomic.Int32
 		runner := mustNew(t, options, func(_ context.Context, target string) error {
-			if target != "https://approved.example/" {
+			if target != "https://example.com/" {
 				t.Errorf("unexpected target %q", target)
 			}
 			calls.Add(1)
@@ -377,7 +376,7 @@ func TestDeduplicationCapacityAndExpiry(t *testing.T) {
 func TestTimingsUseLocalReceipt(t *testing.T) {
 	options, clock := fixture()
 	runner := mustNew(t, options, func(_ context.Context, target string) error {
-		if target != "https://approved.example/" {
+		if target != "https://example.com/" {
 			t.Errorf("message mutation changed target to %q", target)
 		}
 		clock.advance(7 * time.Millisecond)

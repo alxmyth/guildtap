@@ -29,7 +29,6 @@ type Config struct {
 	Browser Browser `yaml:"browser"`
 	Watch   []Watch `yaml:"watch"`
 	Rules   []Rule  `yaml:"rules"`
-	Alerts  Alerts  `yaml:"alerts"`
 	Log     Log     `yaml:"log"`
 }
 
@@ -56,11 +55,6 @@ type Rule struct {
 	AuthorIDs  []string `yaml:"authorIds"`
 	RoleIDs    []string `yaml:"roleIds"`
 	Pattern    string   `yaml:"pattern"`
-}
-
-type Alerts struct {
-	NtfyURL        string        `yaml:"ntfyUrl"`
-	RepeatInterval time.Duration `yaml:"repeatInterval"`
 }
 
 type Log struct {
@@ -94,6 +88,13 @@ func Load(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+		return nil, errors.New("config: expected a single YAML document")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("config: resolving home directory: %w", err)
@@ -122,9 +123,6 @@ func (c *Config) applyDefaults(home string) {
 	c.Browser.ProfileDir = expandHome(c.Browser.ProfileDir, home)
 	if c.Browser.DebugPort == 0 {
 		c.Browser.DebugPort = 9223
-	}
-	if c.Alerts.RepeatInterval == 0 {
-		c.Alerts.RepeatInterval = 15 * time.Minute
 	}
 	if c.Log.EventsFile == "" {
 		c.Log.EventsFile = filepath.Join(dataDir, "events.jsonl")
@@ -206,9 +204,6 @@ func (c *Config) validate() error {
 	}
 	if c.API.ReplayMaxAge <= 0 {
 		return fmt.Errorf("api.replayMaxAge: %s must be positive", c.API.ReplayMaxAge)
-	}
-	if c.Alerts.RepeatInterval <= 0 {
-		return fmt.Errorf("alerts.repeatInterval: %s must be positive", c.Alerts.RepeatInterval)
 	}
 	return nil
 }

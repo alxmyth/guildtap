@@ -18,7 +18,7 @@ var commands = map[string]func(args []string) error{
 	"login":         runLogin,
 	"spike":         runSpike,
 	"run":           runRun,
-	"act":           runAct,
+	"check-config":  runCheckConfig,
 	"install-agent": runInstallAgent,
 }
 

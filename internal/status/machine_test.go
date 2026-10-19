@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 type harness struct {

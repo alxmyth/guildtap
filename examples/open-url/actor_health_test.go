@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"discord-watch/client"
-	"discord-watch/internal/action"
+	"discord-watch/examples/open-url/internal/action"
 )
 
 func awaitActorCondition(t *testing.T, description string, condition func() bool) {
@@ -73,7 +73,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 	navigated, waiting, refused := make(chan struct{}, 2), make(chan struct{}), make(chan struct{})
 	gate := make(chan struct{})
 	acts, err := action.New(action.Options{
-		GuildID: "owned", ChannelID: "test", AuthorIDs: []string{"owner"}, URL: "https://approved.example/",
+		GuildID: "owned", ChannelID: "test", AuthorIDs: []string{"owner"}, URL: "https://example.com/",
 		MaxAge: time.Minute, Timeout: time.Second, QueueSize: 4,
 	}, func(callCtx context.Context, destination string) error {
 		if calls.Add(1) == 2 {
@@ -90,7 +90,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 			close(refused)
 			return errors.New("source is not ready")
 		}
-		if destination != "https://approved.example/" {
+		if destination != "https://example.com/" {
 			return errors.New("unexpected destination")
 		}
 		navigations.Add(1)
@@ -130,7 +130,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 		data, err := json.Marshal(client.Message{
 			Schema: 1, Type: "message", ID: id, MessageID: id, CreatedAt: time.Now(),
 			Guild: client.Ref{ID: "owned"}, Channel: client.Ref{ID: "test"}, Author: client.Author{ID: "owner"},
-			Links: []string{"https://approved.example/"},
+			Links: []string{"https://example.com/"},
 		})
 		if err != nil {
 			t.Fatal(err)

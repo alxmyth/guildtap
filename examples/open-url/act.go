@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"discord-watch/client"
-	"discord-watch/internal/action"
-	"discord-watch/internal/opener"
+	"discord-watch/examples/open-url/internal/action"
+	"discord-watch/examples/open-url/internal/opener"
 )
 
 type actOptions struct {
@@ -35,7 +35,7 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	fs := flag.NewFlagSet("act", flag.ContinueOnError)
+	fs := flag.NewFlagSet("open-url", flag.ContinueOnError)
 	fs.StringVar(&o.events, "events", "http://127.0.0.1:7777/events", "loopback SSE endpoint")
 	fs.StringVar(&o.rules, "rules", "", "comma-separated rule filter (optional)")
 	fs.StringVar(&o.guild, "guild", "", "trusted Discord guild ID (required)")
@@ -54,26 +54,26 @@ func parseActOptions(args []string) (actOptions, error) {
 		return o, err
 	}
 	if fs.NArg() != 0 {
-		return o, errors.New("act: unexpected positional arguments")
+		return o, errors.New("open-url: unexpected positional arguments")
 	}
 	for _, field := range []struct{ name, value string }{
 		{"guild", o.guild}, {"channel", o.channel}, {"author", o.author}, {"url", o.destination},
 	} {
 		if strings.TrimSpace(field.value) == "" {
-			return o, fmt.Errorf("act: --%s is required", field.name)
+			return o, fmt.Errorf("open-url: --%s is required", field.name)
 		}
 	}
 	if err := validateActorEndpoint(o.events); err != nil {
 		return o, err
 	}
 	if o.queue < 1 || o.queue > 256 {
-		return o, errors.New("act: --queue must be in 1-256")
+		return o, errors.New("open-url: --queue must be in 1-256")
 	}
 	if o.maxAge <= 0 || o.cooldown <= 0 || o.timeout <= 0 {
-		return o, errors.New("act: --max-age, --cooldown and --timeout must be positive")
+		return o, errors.New("open-url: --max-age, --cooldown and --timeout must be positive")
 	}
 	if o.port < 1 || o.port > 65535 || o.port == 9223 {
-		return o, errors.New("act: --port must be in 1-65535 and separate from capture port 9223")
+		return o, errors.New("open-url: --port must be in 1-65535 and separate from capture port 9223")
 	}
 	if o.profile == "~" {
 		o.profile = home
@@ -81,7 +81,7 @@ func parseActOptions(args []string) (actOptions, error) {
 		o.profile = filepath.Join(home, o.profile[2:])
 	}
 	if strings.TrimSpace(o.profile) == "" {
-		return o, errors.New("act: --profile cannot be empty")
+		return o, errors.New("open-url: --profile cannot be empty")
 	}
 	o.profile, err = filepath.Abs(o.profile)
 	if err != nil {
@@ -89,7 +89,7 @@ func parseActOptions(args []string) (actOptions, error) {
 	}
 	capture := filepath.Join(home, ".local", "share", "discord-watch", "chrome-profile")
 	if sameDirectory(o.profile, capture) {
-		return o, errors.New("act: action and Discord capture profiles must be separate")
+		return o, errors.New("open-url: action and Discord capture profiles must be separate")
 	}
 	return o, nil
 }
@@ -97,11 +97,11 @@ func parseActOptions(args []string) (actOptions, error) {
 func validateActorEndpoint(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
-		return errors.New("act: --events must be an HTTP(S) loopback URL without credentials or fragment")
+		return errors.New("open-url: --events must be an HTTP(S) loopback URL without credentials or fragment")
 	}
 	host := u.Hostname()
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return errors.New("act: --events must use a loopback host")
+		return errors.New("open-url: --events must use a loopback host")
 	}
 	return nil
 }
@@ -142,7 +142,7 @@ func runAct(args []string) error {
 	var chrome *opener.Opener
 	handler := func(callCtx context.Context, destination string) error {
 		if !ready.Load() {
-			return errors.New("act: source is not ready")
+			return errors.New("open-url: source is not ready")
 		}
 		return chrome.Open(callCtx, destination)
 	}
@@ -188,17 +188,17 @@ func runActor(ctx context.Context, stream *client.Client, acts *action.Runner, c
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("act: event stream stopped: %w", err)
+			return fmt.Errorf("open-url: event stream stopped: %w", err)
 		case err := <-actionsDone:
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("act: action worker stopped: %w", err)
+			return fmt.Errorf("open-url: action worker stopped: %w", err)
 		case <-browserDone:
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("act: action Chrome stopped: %w", chrome.Err())
+			return fmt.Errorf("open-url: action Chrome stopped: %w", chrome.Err())
 		case e, ok := <-browserEvents:
 			if !ok {
 				browserEvents = nil

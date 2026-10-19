@@ -116,14 +116,14 @@ func TestWarmWindowAndDuplicateFocus(t *testing.T) {
 		t.Fatalf("startup loaded %q instead of an idle page", f.openURL)
 	}
 	for range 2 {
-		if err := o.Open(context.Background(), "https://approved.example/"); err != nil {
+		if err := o.Open(context.Background(), "https://example.com/"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(f.navigated) != 1 || f.focuses != 2 {
 		t.Fatalf("navigation commands = %v, focus commands = %d", f.navigated, f.focuses)
 	}
-	if err := o.Open(context.Background(), "https://example.com/"); err == nil {
+	if err := o.Open(context.Background(), "https://other.example/"); err == nil {
 		t.Fatal("different URL replaced the existing window")
 	}
 	if len(f.navigated) != 1 || f.focuses != 2 || o.Err() != nil {
@@ -135,11 +135,11 @@ func TestRejectUnsafeURLsBeforeBrowserCommands(t *testing.T) {
 	f := newFakeChrome()
 	o := makeOpener(t, f)
 	for _, raw := range []string{
-		"", "http://approved.example/", "https://user:secret@approved.example/",
-		"https://approved.example/?token=secret", "https://approved.example/?",
-		"https://approved.example/#secret", "https://approved.example/#",
-		"https://approved.example/with space", "https://approved.example/\\bad",
-		"https:///no-host", "javascript:alert(1)", " https://approved.example/",
+		"", "http://example.com/", "https://user:secret@example.com/",
+		"https://example.com/?token=secret", "https://example.com/?",
+		"https://example.com/#secret", "https://example.com/#",
+		"https://example.com/with space", "https://example.com/\\bad",
+		"https:///no-host", "javascript:alert(1)", " https://example.com/",
 	} {
 		if err := o.Open(context.Background(), raw); err == nil {
 			t.Errorf("accepted %q", raw)
@@ -162,7 +162,7 @@ func TestCanceledBlockedCommandClosesOwnBrowser(t *testing.T) {
 	o := makeOpener(t, f)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	go func() { result <- o.Open(ctx, "https://approved.example/") }()
+	go func() { result <- o.Open(ctx, "https://example.com/") }()
 	wait(t, entered)
 	cancel()
 	wait(t, o.Done())
@@ -177,7 +177,7 @@ func TestCanceledBlockedCommandClosesOwnBrowser(t *testing.T) {
 	if o.Err() == nil || !strings.Contains(o.Err().Error(), "uncertain") {
 		t.Fatalf("fatal uncertainty not recorded: %v", o.Err())
 	}
-	if err := o.Open(context.Background(), "https://approved.example/"); err == nil {
+	if err := o.Open(context.Background(), "https://example.com/"); err == nil {
 		t.Fatal("unhealthy opener allowed automatic retry")
 	}
 }
@@ -192,11 +192,11 @@ func TestCanceledWaitingCallerDoesNotStopActiveCommand(t *testing.T) {
 	}
 	o := makeOpener(t, f)
 	first := make(chan error, 1)
-	go func() { first <- o.Open(context.Background(), "https://approved.example/") }()
+	go func() { first <- o.Open(context.Background(), "https://example.com/") }()
 	wait(t, entered)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	if err := o.Open(ctx, "https://approved.example/"); !errors.Is(err, context.DeadlineExceeded) {
+	if err := o.Open(ctx, "https://example.com/"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting caller got %v", err)
 	}
 	close(release)
@@ -218,7 +218,7 @@ func TestWindowLossIsFatal(t *testing.T) {
 	if o.Err() == nil {
 		t.Fatal("lost window did not mark opener unhealthy")
 	}
-	if err := o.Open(context.Background(), "https://approved.example/"); err == nil {
+	if err := o.Open(context.Background(), "https://example.com/"); err == nil {
 		t.Fatal("lost window was reused")
 	}
 }
@@ -250,7 +250,7 @@ func TestWindowSetupFailureCleansUp(t *testing.T) {
 func TestDiagnosticsOnlyAcceptedURLAndNeverBlock(t *testing.T) {
 	f := newFakeChrome()
 	o := makeOpener(t, f)
-	const accepted = "https://approved.example/"
+	const accepted = "https://example.com/"
 	if err := o.Open(context.Background(), accepted); err != nil {
 		t.Fatal(err)
 	}

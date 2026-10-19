@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 type fakeClock struct{ t time.Time }
@@ -27,11 +27,11 @@ func newHub(t *testing.T, clock *fakeClock, log *bytes.Buffer) *Hub {
 	return New(opts)
 }
 
-func msg(id string, rules ...string) event.Event {
+func msg(id string, rules ...string) event.Message {
 	if rules == nil {
 		rules = []string{}
 	}
-	return event.Event{Schema: 1, Type: "message", MessageID: id, MatchedRules: rules}
+	return event.Message{Schema: 1, Type: "message", MessageID: id, MatchedRules: rules}
 }
 
 func drain(s *Subscriber) []Item {

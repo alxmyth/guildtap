@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 	"discord-watch/internal/hub"
 )
 
@@ -124,9 +124,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	sub, info := s.hub.Subscribe(r.Header.Get("Last-Event-ID"), filter)
 	defer s.hub.Unsubscribe(sub)
 
-	hello, _ := json.Marshal(map[string]any{
-		"schema": event.Schema, "type": "status", "state": s.health().State,
-		"bootId": s.hub.BootID(), "replayed": info.Replayed, "gap": info.Gap,
+	hello, _ := json.Marshal(event.Connection{
+		Schema: event.Schema, Type: "status", State: s.health().State,
+		BootID: s.hub.BootID(), Replayed: info.Replayed, Gap: info.Gap,
 	})
 	if !send(fmt.Sprintf("retry: 500\n\nevent: status\ndata: %s\n\n", hello)) {
 		return
@@ -153,7 +153,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				// is deferred, so this is an eviction: tell the consumer
 				// where to resume.
 				if sub.Overflowed() {
-					overflow, _ := json.Marshal(map[string]string{"lastId": lastID})
+					overflow, _ := json.Marshal(event.Overflow{LastID: lastID})
 					send(fmt.Sprintf("event: overflow\ndata: %s\n\n", overflow))
 				}
 				return

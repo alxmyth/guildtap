@@ -4,12 +4,12 @@ import (
 	"slices"
 	"testing"
 
+	"discord-watch/event"
 	"discord-watch/internal/config"
-	"discord-watch/internal/event"
 )
 
-func sample() *event.Event {
-	return &event.Event{
+func sample() *event.Message {
+	return &event.Message{
 		Channel:     event.Ref{ID: "222"},
 		Author:      event.Author{ID: "999"},
 		Content:     "<@&555> Build Change Detected",

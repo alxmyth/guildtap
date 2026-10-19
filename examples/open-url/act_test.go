@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"discord-watch/client"
-	"discord-watch/internal/action"
+	"discord-watch/examples/open-url/internal/action"
 )
 
 func validActArgs() []string {
-	return []string{"--guild", "1300000000000000001", "--channel", "1300000000000000002",
-		"--author", "123", "--url", "https://approved.example/"}
+	return []string{"--guild", "111111111111111111", "--channel", "222222222222222222",
+		"--author", "123", "--url", "https://example.com/"}
 }
 
 func TestActDefaultsToDryRun(t *testing.T) {
@@ -108,12 +108,12 @@ func TestSSEMessageReachesOnlyApprovedLiveAction(t *testing.T) {
 			message := client.Message{Schema: 1, Type: "message", ID: fmt.Sprintf("test-%d", n+1),
 				MessageID: fmt.Sprint(n + 1), CreatedAt: time.Now(),
 				Guild: client.Ref{ID: "guild"}, Channel: client.Ref{ID: "channel"}, Author: client.Author{ID: "author"},
-				Links: []string{"https://approved.example/"}}
+				Links: []string{"https://example.com/"}}
 			if n == 0 {
 				message.Replayed = true
 			}
 			if n == 1 {
-				message.Links = []string{"https://example.com/"}
+				message.Links = []string{"https://other.example/"}
 			}
 			data, _ := json.Marshal(message)
 			fmt.Fprintf(w, "id: %s\nevent: message\ndata: %s\n\n", message.ID, data)
@@ -128,9 +128,9 @@ func TestSSEMessageReachesOnlyApprovedLiveAction(t *testing.T) {
 	}
 	var calls atomic.Int32
 	acts, err := action.New(action.Options{GuildID: "guild", ChannelID: "channel", AuthorIDs: []string{"author"},
-		URL: "https://approved.example/", MaxAge: time.Minute, Cooldown: time.Minute, Timeout: time.Second, QueueSize: 8},
+		URL: "https://example.com/", MaxAge: time.Minute, Cooldown: time.Minute, Timeout: time.Second, QueueSize: 8},
 		func(_ context.Context, destination string) error {
-			if destination != "https://approved.example/" {
+			if destination != "https://example.com/" {
 				return fmt.Errorf("wrong destination")
 			}
 			calls.Add(1)

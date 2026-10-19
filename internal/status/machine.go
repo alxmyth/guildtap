@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 type GuildState string

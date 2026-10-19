@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
+	"discord-watch/event"
 	"discord-watch/internal/api"
 	"discord-watch/internal/browser"
 	"discord-watch/internal/config"
-	"discord-watch/internal/event"
 	"discord-watch/internal/gateway"
 	"discord-watch/internal/hub"
 	"discord-watch/internal/rules"

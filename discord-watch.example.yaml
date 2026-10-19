@@ -13,8 +13,5 @@ rules:
   - name: release-alerts
     channelIds: ["222222222222222222"]
     pattern: '(?i)build change detected|deploy (is )?live'
-alerts:
-  ntfyUrl: ""               # e.g. https://example.com/topic
-  repeatInterval: 15m
 log:
   eventsFile: ~/.local/share/discord-watch/events.jsonl

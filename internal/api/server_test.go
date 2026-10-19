@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 	"discord-watch/internal/hub"
 )
 
@@ -102,11 +102,11 @@ func get(t *testing.T, e *env, path string, hdr map[string]string) *http.Respons
 	return resp
 }
 
-func msg(id string, rules ...string) event.Event {
+func msg(id string, rules ...string) event.Message {
 	if rules == nil {
 		rules = []string{}
 	}
-	return event.Event{Schema: 1, Type: "message", MessageID: id, MatchedRules: rules}
+	return event.Message{Schema: 1, Type: "message", MessageID: id, MatchedRules: rules}
 }
 
 func TestEventsHandshakeAndLive(t *testing.T) {
@@ -231,6 +231,7 @@ func TestOverflowEndsStream(t *testing.T) {
 		t.Fatalf("subscriber not evicted (count=%d)", n)
 	}
 	var last frame
+	var lastMessageID string
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		fs := readFrames(t, r, 1)
@@ -241,10 +242,15 @@ func TestOverflowEndsStream(t *testing.T) {
 		if last.event == "overflow" {
 			break
 		}
+		lastMessageID = last.id
 	}
 	if last.event != "overflow" || !strings.Contains(last.data, `"lastId":"`+e.h.BootID()+"-") {
 		t.Fatalf("last frame = %.80s", last.event+" "+last.data)
 	}
+	if last.id != "" {
+		t.Fatalf("overflow must not advance the SSE cursor: %+v", last)
+	}
+	assertSchemaJSON(t, last.data, `{"lastId":"`+lastMessageID+`"}`)
 	if _, err := r.ReadString('\n'); err != io.EOF {
 		t.Fatalf("stream must end after overflow, got err=%v", err)
 	}

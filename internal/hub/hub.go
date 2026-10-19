@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 // Item is one delivered event: exactly one of Event or Status is set.
@@ -25,7 +25,7 @@ type Item struct {
 	At       time.Time
 	Replayed bool
 	Rules    []string
-	Event    *event.Event
+	Event    *event.Message
 	Status   *event.Status
 }
 
@@ -133,7 +133,7 @@ func ParseID(id string) (bootID string, seq uint64, ok bool) {
 // PublishMessage delivers a message event; it returns false for duplicates.
 // The caller must not modify e's slices or pointed-to values afterwards:
 // they are shared with subscribers, the replay buffer and the JSONL writer.
-func (h *Hub) PublishMessage(e event.Event) bool {
+func (h *Hub) PublishMessage(e event.Message) bool {
 	h.mu.Lock()
 	if _, dup := h.seen[e.MessageID]; dup {
 		h.mu.Unlock()

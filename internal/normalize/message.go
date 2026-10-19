@@ -1,4 +1,4 @@
-// Package normalize converts raw gateway payloads into event.Event values.
+// Package normalize converts raw gateway payloads into event.Message values.
 package normalize
 
 import (
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 	"discord-watch/internal/snowflake"
 )
 
@@ -73,17 +73,17 @@ var (
 )
 
 // Message converts a MESSAGE_CREATE payload.
-func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Event, error) {
+func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Message, error) {
 	var m rawMessage
 	if err := json.Unmarshal(data, &m); err != nil {
-		return event.Event{}, fmt.Errorf("normalize: %w", err)
+		return event.Message{}, fmt.Errorf("normalize: %w", err)
 	}
 	if m.ID == "" || m.ChannelID == "" {
-		return event.Event{}, fmt.Errorf("normalize: message without id or channel_id")
+		return event.Message{}, fmt.Errorf("normalize: message without id or channel_id")
 	}
 	created, err := snowflake.Time(m.ID)
 	if err != nil {
-		return event.Event{}, err
+		return event.Message{}, err
 	}
 
 	users := map[string]string{}
@@ -91,7 +91,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Eve
 		users[u.ID] = displayName(u)
 	}
 
-	e := event.Event{
+	e := event.Message{
 		Schema:       event.Schema,
 		Type:         "message",
 		MessageID:    m.ID,

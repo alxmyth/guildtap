@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"discord-watch/event"
 	"discord-watch/internal/config"
-	"discord-watch/internal/event"
 )
 
 type rule struct {
@@ -64,7 +64,7 @@ func (s *Set) Names() []string { return append([]string(nil), s.names...) }
 func (s *Set) Known(name string) bool { return s.known[name] }
 
 // Match returns the names of all rules the event satisfies.
-func (s *Set) Match(e *event.Event) []string {
+func (s *Set) Match(e *event.Message) []string {
 	var (
 		out    []string
 		text   string
@@ -93,7 +93,7 @@ func (s *Set) Match(e *event.Event) []string {
 	return out
 }
 
-func mentionsAny(e *event.Event, roles map[string]bool) bool {
+func mentionsAny(e *event.Message, roles map[string]bool) bool {
 	for _, m := range e.Mentions.Roles {
 		if roles[m.ID] {
 			return true
@@ -105,7 +105,7 @@ func mentionsAny(e *event.Event, roles map[string]bool) bool {
 // MatchText joins every human-readable field a pattern can match against.
 // Component, embed and attachment URLs are deliberately excluded (a URL in
 // the raw content is still there); consumers read links[] instead.
-func MatchText(e *event.Event) string {
+func MatchText(e *event.Message) string {
 	var b strings.Builder
 	b.WriteString(e.ContentText)
 	b.WriteByte('\n')

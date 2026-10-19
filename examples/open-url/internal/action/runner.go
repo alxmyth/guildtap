@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"discord-watch/client"
+	"discord-watch/event"
 )
 
 type Options struct {
@@ -107,7 +107,7 @@ func New(options Options, handler Handler) (*Runner, error) {
 // Submit validates and snapshots only the values needed by the worker. An
 // accepted result means queued, not navigated. Rejections are returned directly;
 // accepted work receives one asynchronous result from Results.
-func (r *Runner) Submit(message client.Message, receivedAt time.Time) Result {
+func (r *Runner) Submit(message event.Message, receivedAt time.Time) Result {
 	result := Result{MessageID: message.MessageID, Status: "rejected"}
 	now := r.options.Now()
 	switch {

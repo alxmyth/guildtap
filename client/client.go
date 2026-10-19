@@ -17,12 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"discord-watch/internal/event"
+	"discord-watch/event"
 )
 
 const Schema = event.Schema
 
-type Message = event.Event
+type Message = event.Message
 type Ref = event.Ref
 type Author = event.Author
 type Field = event.Field
@@ -33,6 +33,8 @@ type Mentions = event.Mentions
 type Referenced = event.Referenced
 type Reason = event.Reason
 type Status = event.Status
+type Connection = event.Connection
+type Overflow = event.Overflow
 
 // ErrSlowConsumer means the caller's channel had no room. Run stops rather
 // than silently losing an event or blocking capture behind application work.
@@ -41,18 +43,11 @@ var ErrSlowConsumer = errors.New("client: output channel is full")
 // ErrProtocol identifies an incompatible or malformed event stream.
 var ErrProtocol = errors.New("client: invalid event stream")
 
-type Connection struct {
-	Schema   int    `json:"schema"`
-	State    string `json:"state"`
-	BootID   string `json:"bootId"`
-	Gap      bool   `json:"gap"`
-	Replayed int    `json:"replayed"`
-}
-
-type Overflow struct {
-	LastID string `json:"lastId"`
-}
-
+// Event wraps a decoded wire payload or a synthetic "disconnected" notice.
+// ReceivedAt is local to this SDK process, sampled after a complete SSE frame
+// is read and before JSON decoding and enqueueing. It is not the application's
+// dequeue time or Message.ReceivedAt from the service. In-process duration
+// measurements can retain its monotonic clock; JSON timestamps cannot.
 type Event struct {
 	ID         string
 	Type       string
@@ -356,14 +351,11 @@ func decode(f frame, connected bool) (*Event, error) {
 	switch f.kind {
 	case "status":
 		if f.id == "" {
-			var wire struct {
-				Connection
-				Type string `json:"type"`
-			}
+			var wire Connection
 			if json.Unmarshal(f.data, &wire) != nil || wire.Schema != Schema || wire.Type != "status" || wire.State == "" || wire.BootID == "" || wire.Replayed < 0 || connected {
 				return bad("invalid connection handshake or unsupported schema")
 			}
-			ev.Connection = &wire.Connection
+			ev.Connection = &wire
 		} else {
 			var st Status
 			if !connected || json.Unmarshal(f.data, &st) != nil || st.Schema != Schema || st.Type != "status" || st.ID != f.id || st.State == "" {

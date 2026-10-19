@@ -40,9 +40,6 @@ func TestLoadDefaults(t *testing.T) {
 	if !strings.HasSuffix(cfg.Log.EventsFile, "/discord-watch/events.jsonl") {
 		t.Errorf("log default: %+v", cfg.Log)
 	}
-	if cfg.Alerts.RepeatInterval != 15*time.Minute {
-		t.Errorf("alerts default: %+v", cfg.Alerts)
-	}
 	if !cfg.Watched("222") || cfg.Watched("999") {
 		t.Error("Watched() wrong")
 	}
@@ -112,7 +109,8 @@ browser: {debugPort: 9223}`, "debugPort"},
 		{"non-numeric port", minimal + `api: {listen: "127.0.0.1:http"}`, "api.listen"},
 		{"port out of range", minimal + `api: {listen: "127.0.0.1:70000"}`, "api.listen"},
 		{"negative replay age", minimal + `api: {replayMaxAge: -5s}`, "api.replayMaxAge"},
-		{"negative repeat interval", minimal + `alerts: {repeatInterval: -1m}`, "alerts.repeatInterval"},
+		{"obsolete alerts", minimal + `alerts: {ntfyUrl: "https://example.com", repeatInterval: 15m}`, "field alerts not found"},
+		{"second YAML document", minimal + "\n---\nalerts: {}\n", "single YAML document"},
 		{"debug port out of range", minimal + `browser: {debugPort: 70000}`, "browser.debugPort"},
 		{"unknown key", minimal + `bogus: 1`, "bogus"},
 	}
