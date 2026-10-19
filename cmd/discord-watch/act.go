@@ -123,7 +123,12 @@ func runAct(args []string) error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	log := newActorLog(slog.NewJSONHandler(os.Stdout, nil), 128)
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		_ = log.Close(flushCtx)
+	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
@@ -148,14 +153,26 @@ func runAct(args []string) error {
 	if err != nil {
 		return err
 	}
-	var browserEvents <-chan opener.Event
-	var browserDone <-chan struct{}
 	if o.execute {
 		chrome, err = opener.New(ctx, opener.Options{ChromePath: o.chrome, ProfileDir: o.profile, DebugPort: o.port})
 		if err != nil {
 			return err
 		}
 		defer chrome.Close()
+	}
+	log.Info("actor_ready", "execute", o.execute, "guild", o.guild, "channel", o.channel,
+		"url", o.destination, "maxAge", o.maxAge, "cooldown", o.cooldown)
+	return runActor(ctx, stream, acts, chrome, &ready, log)
+}
+
+func runActor(ctx context.Context, stream *client.Client, acts *action.Runner, chrome *opener.Opener, ready *atomic.Bool, log *actorLog) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ready.Store(false)
+	defer ready.Store(false)
+	var browserEvents <-chan opener.Event
+	var browserDone <-chan struct{}
+	if chrome != nil {
 		browserEvents, browserDone = chrome.Events(), chrome.Done()
 	}
 	frames := make(chan client.Event, 64)
@@ -163,8 +180,6 @@ func runAct(args []string) error {
 	go func() { streamDone <- stream.Run(ctx, frames) }()
 	go func() { actionsDone <- acts.Run(ctx) }()
 	results := acts.Results()
-	log.Info("actor_ready", "execute", o.execute, "guild", o.guild, "channel", o.channel,
-		"url", o.destination, "maxAge", o.maxAge, "cooldown", o.cooldown)
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,6 +227,7 @@ func runAct(args []string) error {
 				ready.Store(false)
 				log.Warn("source_overflow", "lastId", frame.Overflow.LastID)
 			case frame.Message != nil:
+				log.Info("message_received", "messageId", frame.Message.MessageID, "receivedAt", frame.ReceivedAt)
 				if !ready.Load() {
 					log.Info("action_result", "messageId", frame.Message.MessageID,
 						"status", "rejected", "reason", "source_not_ready")
@@ -233,7 +249,7 @@ func splitRules(raw string) []string {
 	return out
 }
 
-func logActionResult(log *slog.Logger, r action.Result) {
+func logActionResult(log *actorLog, r action.Result) {
 	log.Info("action_result", "messageId", r.MessageID, "status", r.Status, "reason", r.Reason,
 		"queueMs", float64(r.QueueDelay)/float64(time.Millisecond),
 		"commandMs", float64(r.CommandLatency)/float64(time.Millisecond),

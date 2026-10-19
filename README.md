@@ -239,6 +239,12 @@ Duplicate suppression is process-local, so restarting can miss pending actions
 or permit a repeated announcement. No exactly-once browser guarantee is made.
 Closing the actor closes only its dedicated action Chrome.
 
+Diagnostics use a bounded asynchronous queue so a stalled stdout cannot delay
+health changes or action admission. Overflow drops diagnostics, with cumulative
+counts exposed in a `diagnostics_dropped` record when output recovers. Shutdown
+waits at most 250 ms for diagnostic flushing; a writer that ignores cancellation
+can leave one logging goroutine blocked until process exit.
+
 JSON output includes admission/outcome reasons, queue time, browser-command
 duration and total time from the SDK's local frame receipt. `browser_event`
 records provide request/main-frame navigation evidence for the approved URL.
