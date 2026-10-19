@@ -195,6 +195,77 @@ Per guild, `state` is one of `connecting`, `ok`, `reconnecting`, `degraded` or `
 - Check `createdAt` against your own staleness threshold before acting.
 - Treat the watcher as `down` when `/health` cannot be reached.
 
+## Test a browser action
+
+The `act` command is a separate persistent consumer of `/events`. It binds one
+trusted guild, channel and author to one exact approved HTTPS URL. Start the
+watcher first. For the owned test channel, replace `YOUR_TEST_AUTHOR_ID` with
+the `author.id` of your test message:
+
+```sh
+./bin/discord-watch act \
+  --guild 1300000000000000001 \
+  --channel 1300000000000000002 \
+  --author YOUR_TEST_AUTHOR_ID \
+  --rules test-announcement \
+  --url https://approved.example/
+```
+
+This defaults to dry run and does not start Chrome. A fresh test message such as
+`Test announcement https://approved.example/` produces a `dry_run` result.
+To enable navigation, restart the same command with `--execute`.
+
+Execution starts a separate Chrome profile at
+`~/.local/share/discord-watch/action-profile`, debug port `9224`, and prepares an
+idle window before connecting to the event stream. The first approved alert
+navigates that warm window; later actions for the same URL focus it without
+reloading. A different destination requires a separate actor. The capture
+profile and its Discord windows are kept separate. This test profile does not
+inherit website logins from ordinary Chrome.
+
+Only live messages from the configured guild/channel/author whose `links`
+contain the approved URL are eligible. The initial URL must be HTTPS without
+credentials, an explicit port, query parameters or fragment; ordinary browser
+redirects after navigation still apply. Defaults are a 10-second maximum message
+age, one-minute destination cooldown, three-second action timeout and 16 pending
+actions. `--max-age`, `--cooldown`, `--timeout` and `--queue` change those limits.
+Messages up to two seconds ahead of the local clock are tolerated. Replayed,
+stale and duplicate messages are skipped. A handler failure or timeout is
+reported as `uncertain` and is not automatically retried.
+
+The actor pauses admission when the stream reports an unhealthy source or
+disconnects. Its queue and result buffers are bounded; overflow is visible.
+Duplicate suppression is process-local, so restarting can miss pending actions
+or permit a repeated announcement. No exactly-once browser guarantee is made.
+Closing the actor closes only its dedicated action Chrome.
+
+JSON output includes admission/outcome reasons, queue time, browser-command
+duration and total time from the SDK's local frame receipt. `browser_event`
+records provide request/main-frame navigation evidence for the approved URL.
+Command completion does not mean a website accepted the user. The
+watcher's `latencyMs` remains a separate cross-clock message-age diagnostic.
+
+## Go event client
+
+The public `discord-watch/client` package exposes typed message, status,
+connection and overflow events. `client.New(client.Options{URL: endpoint,
+Rules: names})` builds a client; `Run(ctx, events)` maintains the SSE connection
+and delivers to a caller-owned buffered `chan client.Event`. Run it alongside
+the consumer and select on its returned error and your cancellation context.
+
+The client handles retry hints, reconnect cursors, replay/gap handshakes,
+heartbeat comments, bounded frames and idle connections. It emits a
+`disconnected` event when a connection is lost. A full output channel returns
+`client.ErrSlowConsumer`; it never silently drops a message or executes user
+callbacks on the stream reader. It does not close the caller's channel.
+`Event.ReceivedAt` records local receipt for measuring consumer/action delay.
+
+Applications still own freshness, authorization, idempotency and side effects.
+A receipt cursor records delivery to the buffer, not successful processing.
+The module currently uses the local import path `discord-watch`; external
+experiments can use a Go module `replace` pointing to this checkout until a
+canonical repository import path is published.
+
 ## Files
 
 | Path | Contents |

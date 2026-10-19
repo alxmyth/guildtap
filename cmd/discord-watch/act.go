@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"discord-watch/client"
+	"discord-watch/internal/action"
+	"discord-watch/internal/opener"
+)
+
+type actOptions struct {
+	events, rules, guild, channel, author, destination string
+	profile, chrome                                    string
+	port, queue                                        int
+	maxAge, cooldown, timeout                          time.Duration
+	execute                                            bool
+}
+
+func parseActOptions(args []string) (actOptions, error) {
+	var o actOptions
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return o, err
+	}
+	fs := flag.NewFlagSet("act", flag.ContinueOnError)
+	fs.StringVar(&o.events, "events", "http://127.0.0.1:7777/events", "loopback SSE endpoint")
+	fs.StringVar(&o.rules, "rules", "", "comma-separated rule filter (optional)")
+	fs.StringVar(&o.guild, "guild", "", "trusted Discord guild ID (required)")
+	fs.StringVar(&o.channel, "channel", "", "trusted Discord channel ID (required)")
+	fs.StringVar(&o.author, "author", "", "trusted Discord author ID (required)")
+	fs.StringVar(&o.destination, "url", "", "exact approved HTTPS destination (required)")
+	fs.BoolVar(&o.execute, "execute", false, "enable navigation; default is dry run")
+	fs.StringVar(&o.profile, "profile", filepath.Join(home, ".local", "share", "discord-watch", "action-profile"), "separate action Chrome profile")
+	fs.StringVar(&o.chrome, "chrome", "", "Chrome executable (default: platform default)")
+	fs.IntVar(&o.port, "port", 9224, "separate Chrome debug port")
+	fs.IntVar(&o.queue, "queue", 16, "maximum pending actions")
+	fs.DurationVar(&o.maxAge, "max-age", 10*time.Second, "maximum message age when acting")
+	fs.DurationVar(&o.cooldown, "cooldown", time.Minute, "duplicate destination cooldown")
+	fs.DurationVar(&o.timeout, "timeout", 3*time.Second, "maximum action time")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if fs.NArg() != 0 {
+		return o, errors.New("act: unexpected positional arguments")
+	}
+	for _, field := range []struct{ name, value string }{
+		{"guild", o.guild}, {"channel", o.channel}, {"author", o.author}, {"url", o.destination},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return o, fmt.Errorf("act: --%s is required", field.name)
+		}
+	}
+	if err := validateActorEndpoint(o.events); err != nil {
+		return o, err
+	}
+	if o.queue < 1 || o.queue > 256 {
+		return o, errors.New("act: --queue must be in 1-256")
+	}
+	if o.maxAge <= 0 || o.cooldown <= 0 || o.timeout <= 0 {
+		return o, errors.New("act: --max-age, --cooldown and --timeout must be positive")
+	}
+	if o.port < 1 || o.port > 65535 || o.port == 9223 {
+		return o, errors.New("act: --port must be in 1-65535 and separate from capture port 9223")
+	}
+	if o.profile == "~" {
+		o.profile = home
+	} else if strings.HasPrefix(o.profile, "~/") {
+		o.profile = filepath.Join(home, o.profile[2:])
+	}
+	if strings.TrimSpace(o.profile) == "" {
+		return o, errors.New("act: --profile cannot be empty")
+	}
+	o.profile, err = filepath.Abs(o.profile)
+	if err != nil {
+		return o, err
+	}
+	capture := filepath.Join(home, ".local", "share", "discord-watch", "chrome-profile")
+	if sameDirectory(o.profile, capture) {
+		return o, errors.New("act: action and Discord capture profiles must be separate")
+	}
+	return o, nil
+}
+
+func validateActorEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
+		return errors.New("act: --events must be an HTTP(S) loopback URL without credentials or fragment")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return errors.New("act: --events must use a loopback host")
+	}
+	return nil
+}
+
+func sameDirectory(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, ae := os.Stat(a)
+	bi, be := os.Stat(b)
+	return ae == nil && be == nil && os.SameFile(ai, bi)
+}
+
+func runAct(args []string) error {
+	o, err := parseActOptions(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := client.New(client.Options{URL: o.events, Rules: splitRules(o.rules)})
+	if err != nil {
+		return err
+	}
+	var ready atomic.Bool
+	var chrome *opener.Opener
+	handler := func(callCtx context.Context, destination string) error {
+		if !ready.Load() {
+			return errors.New("act: source is not ready")
+		}
+		return chrome.Open(callCtx, destination)
+	}
+	acts, err := action.New(action.Options{
+		GuildID: o.guild, ChannelID: o.channel, AuthorIDs: []string{o.author}, URL: o.destination,
+		MaxAge: o.maxAge, Cooldown: o.cooldown, Timeout: o.timeout, QueueSize: o.queue, DryRun: !o.execute,
+	}, handler)
+	if err != nil {
+		return err
+	}
+	var browserEvents <-chan opener.Event
+	var browserDone <-chan struct{}
+	if o.execute {
+		chrome, err = opener.New(ctx, opener.Options{ChromePath: o.chrome, ProfileDir: o.profile, DebugPort: o.port})
+		if err != nil {
+			return err
+		}
+		defer chrome.Close()
+		browserEvents, browserDone = chrome.Events(), chrome.Done()
+	}
+	frames := make(chan client.Event, 64)
+	streamDone, actionsDone := make(chan error, 1), make(chan error, 1)
+	go func() { streamDone <- stream.Run(ctx, frames) }()
+	go func() { actionsDone <- acts.Run(ctx) }()
+	results := acts.Results()
+	log.Info("actor_ready", "execute", o.execute, "guild", o.guild, "channel", o.channel,
+		"url", o.destination, "maxAge", o.maxAge, "cooldown", o.cooldown)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-streamDone:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("act: event stream stopped: %w", err)
+		case err := <-actionsDone:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("act: action worker stopped: %w", err)
+		case <-browserDone:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("act: action Chrome stopped: %w", chrome.Err())
+		case e, ok := <-browserEvents:
+			if !ok {
+				browserEvents = nil
+				continue
+			}
+			log.Info("browser_event", "type", e.Type, "url", e.URL, "at", e.At)
+		case r, ok := <-results:
+			if !ok {
+				results = nil
+				continue
+			}
+			logActionResult(log, r)
+		case frame := <-frames:
+			switch {
+			case frame.Type == "disconnected":
+				ready.Store(false)
+				log.Warn("source_disconnected")
+			case frame.Connection != nil:
+				ready.Store(frame.Connection.State == "ok")
+				log.Info("source_status", "state", frame.Connection.State, "bootId", frame.Connection.BootID,
+					"gap", frame.Connection.Gap, "replayed", frame.Connection.Replayed)
+			case frame.Status != nil:
+				ready.Store(frame.Status.State == "ok")
+				log.Info("source_status", "state", frame.Status.State)
+			case frame.Overflow != nil:
+				ready.Store(false)
+				log.Warn("source_overflow", "lastId", frame.Overflow.LastID)
+			case frame.Message != nil:
+				if !ready.Load() {
+					log.Info("action_result", "messageId", frame.Message.MessageID,
+						"status", "rejected", "reason", "source_not_ready")
+					continue
+				}
+				logActionResult(log, acts.Submit(*frame.Message, frame.ReceivedAt))
+			}
+		}
+	}
+}
+
+func splitRules(raw string) []string {
+	var out []string
+	for _, name := range strings.Split(raw, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func logActionResult(log *slog.Logger, r action.Result) {
+	log.Info("action_result", "messageId", r.MessageID, "status", r.Status, "reason", r.Reason,
+		"queueMs", float64(r.QueueDelay)/float64(time.Millisecond),
+		"commandMs", float64(r.CommandLatency)/float64(time.Millisecond),
+		"localTotalMs", float64(r.TotalLatency)/float64(time.Millisecond))
+}
