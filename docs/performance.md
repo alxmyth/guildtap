@@ -69,5 +69,23 @@ application concerns and are not measured here.
 
 ## Recorded run
 
-The final verification run for this change will be recorded here with its
-environment, sample counts and exact benchmark scope.
+A run on a developer machine that was busy with other work. These are
+observations, not an isolated performance acceptance test.
+
+```sh
+go test ./internal/runner -run '^$' -bench '^BenchmarkDispatchToConsumer$' -benchmem -benchtime=1s -count=1
+```
+
+| Variant | Delivered / retained | Mean ns/op as ms | Dequeue p50 | Dequeue p95 | Dequeue p99 | Bytes / allocations per op |
+|---|---|---|---|---|---|---|
+| No audit sink | 813 / 813 | 2.032 ms | 0.357 ms | 8.783 ms | 14.398 ms | 8,374 / 54 |
+| JSON audit to discard | 1,233 / 1,233 | 2.665 ms | 0.857 ms | 12.290 ms | 19.123 ms | 9,991 / 56 |
+
+All retained observations fit inside the latest-10,000 sample ring; every
+submitted event was verified. Both variants passed. The overall 5.544-second
+test duration includes setup and benchmark calibration. Adaptive iteration counts
+differ; these cases are not a matched-load comparison, and their differences
+must not be attributed solely to audit encoding.
+
+A controlled quieter run and sustained/burst tests
+with actual disk logging are needed before selecting or asserting a delivery SLO.
