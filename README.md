@@ -1,57 +1,120 @@
-# Guildtap
+<p align="center">
+  <img src="docs/logo.svg" alt="" width="128" height="128">
+</p>
 
-A local service that publishes messages from selected Discord channels to other
-programs. Subscribe over Server-Sent Events (SSE), or use the public Go client.
-Consumer applications decide what to do with each message.
+<h1 align="center">Guildtap</h1>
+
+<p align="center">
+  Stream messages from selected Discord channels to your own programs over a
+  local Server-Sent Events API.
+</p>
+
+Guildtap is a local service that watches the Discord channels you choose and
+publishes each new message to other programs on the same machine. Subscribe
+with `curl`, from any language over HTTP, or through the Go client. Your
+applications decide what to do with each message.
 
 ```text
-Discord → capture → normalization and optional tags → SSE → your application
+Discord → capture in Chrome → normalize and tag → SSE on 127.0.0.1 → your applications
 ```
 
-The service publishes message content, structured embeds/buttons/attachments,
-extracted links, source identity, timestamps, and connection/health information.
-It does not pick which links to act on or execute consumer callbacks. Browser
-opening is a separately built [example consumer](examples/open-url/).
+Each message arrives as JSON with its content, embeds, link buttons,
+attachments, extracted links, mentions, and source IDs and names. Status events
+report the health of the capture. Guildtap does not choose which links to act
+on and runs none of your code; the [open-url example](examples/open-url/) shows
+one way to act on a message.
 
-The current capture implementation observes Discord in a dedicated Chrome
-profile. That ingestion browser is separate from any browser a consumer opens.
-The SDK itself has no Chrome, Discord-client, YAML, or third-party dependencies.
+> [!WARNING]
+> Guildtap reads Discord through a user account logged in to a dedicated Chrome
+> profile, not through a bot account. Use Guildtap at your own risk. Discord may
+> restrict or revoke access to its services at its discretion, including as a
+> result of using this software.
 
-Guildtap reads Discord through a user account logged in to that browser, not
-through a bot account. Use Guildtap at your own risk. Discord may restrict or
-revoke access to its services at its discretion, including as a result of using
-this software.
+## How it works
 
-## Start the service
+Guildtap starts Chrome with a profile of its own, opens a Discord window for
+each watched server (guild), and reads that window's gateway traffic over the
+Chrome DevTools Protocol. It decodes new messages from the watched channels,
+normalizes them into a versioned JSON schema, tags them with the rules they
+match, and publishes them on a loopback-only HTTP listener. A short in-memory
+replay buffer lets a client that reconnects catch up.
 
-Requirements: Go 1.27.1 or later, Google Chrome, and access to the Discord channels
-you configure. The optional background agent uses macOS launchd. The API is a
-local, single-user interface; it is not a hosted or multi-tenant service.
+The capture browser is separate from any browser a consumer opens. The public
+Go packages have no Chrome, Discord-client, YAML or third-party dependencies.
+See [service and consumer boundaries](docs/architecture.md) for the design.
+
+## Requirements
+
+- macOS. The background agent uses launchd.
+- Go 1.27.1 or later.
+- Google Chrome.
+- A Discord account with access to the channels you want to watch. Complete any
+  membership screening by hand first.
+
+The API is a local, single-user interface, not a hosted or multi-tenant service.
+
+## Quick start
+
+Build Guildtap and copy the example configuration:
 
 ```sh
+git clone https://github.com/alxmyth/guildtap.git
+cd guildtap
 go build -o bin/guildtap ./cmd/guildtap
 cp guildtap.example.yaml guildtap.yaml
 ```
 
-Fill in the guild/channel IDs in `guildtap.yaml`. In Discord, enable
-Developer Mode under Settings → Advanced, then use Copy Server ID / Copy Channel
-ID. Complete membership screening manually before watching a channel.
+Put the IDs of your servers and channels in `guildtap.yaml`. In Discord, turn on
+Developer Mode under Settings → Advanced, then right-click a server or channel
+and choose Copy Server ID or Copy Channel ID.
 
-Log in using the dedicated capture profile:
+Log in to Discord in Guildtap's capture profile:
 
 ```sh
 ./bin/guildtap login
 ```
 
-Quit that dedicated Chrome instance or stop the login helper with Ctrl-C before
-starting capture; closing only a window may leave its profile/debug port held.
-If you customize the capture profile, executable or debug port in YAML, pass
-matching `--profile`, `--chrome` and `--port` (default 9223) arguments to `login`.
+When you are logged in, quit that Chrome (⌘Q) or press Ctrl-C in the terminal.
+Closing only the window can leave the profile and its debug port in use, and
+`run` will not attach to that Chrome: it logs that the profile is in use and
+waits for it to close.
 
-To check capture on its own, `./bin/guildtap spike --window GUILD_ID/CHANNEL_ID`
-opens that channel in the capture profile and appends what it sees on the
-gateway to `spike.jsonl`. Repeat `--window` for more channels; it takes the same
-`--profile`, `--chrome` and `--port` flags as `login`.
+Check the configuration without starting Chrome or the listener, then start
+capture:
+
+```sh
+./bin/guildtap check-config
+./bin/guildtap run
+```
+
+Both read `guildtap.yaml` unless you pass `--config`. In another terminal, watch
+the stream and check health:
+
+```sh
+curl -N http://127.0.0.1:7777/events
+curl -s http://127.0.0.1:7777/health
+```
+
+`/health` answers 200 when the overall state is `ok` and 503 otherwise, including
+while the guild sessions are still connecting after a start. In a script, use
+`curl -sf` so that a 503 fails. A healthy connection is not proof that every
+channel delivers messages; check channel coverage, reconnects and sleep/wake in
+your own setup.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `run` | Capture and serve the API. `--log-file PATH` writes a rotating log instead of stderr; `--debug` logs more |
+| `login` | Open the capture profile at Discord's login page |
+| `check-config` | Validate the configuration and exit |
+| `install-agent` | Write the macOS launch agent (see [below](#run-in-the-background-on-macos)) |
+| `spike` | Diagnose capture: open `--window GUILD_ID/CHANNEL_ID` (repeatable) and append what reaches the gateway to `spike.jsonl` |
+| `version` | Print the version |
+
+`login` and `spike` take `--profile`, `--chrome` and `--port` (default 9223). If
+you change the capture profile, Chrome executable or debug port in the
+configuration, pass the same values to them.
 
 Unlike `run`, `spike` does not filter messages by the watched-channel config.
 It retains full observed message-create/update payloads and prints author names
@@ -59,145 +122,130 @@ and message excerpts. Its output can include other channels delivered by that
 gateway session. The evidence file does not rotate; keep it and captured
 terminal output private.
 
-Validate configuration without launching Chrome or opening a listener, then run:
+## Configuration
 
-```sh
-./bin/guildtap check-config --config guildtap.yaml
-./bin/guildtap run --config guildtap.yaml
-```
+[`guildtap.example.yaml`](guildtap.example.yaml) shows the layout. Unknown keys
+are rejected.
 
-The default endpoint is `http://127.0.0.1:7777`. In another terminal:
+| Key | Default | Meaning |
+|---|---|---|
+| `watch[].guildId` | required | A server to watch; at most 4 |
+| `watch[].channelIds` | required | Channels in that server to publish; each channel in one entry only |
+| `rules[].name` | required | Tag added to matching messages: lowercase letters, digits and `-` |
+| `rules[].channelIds` | | Match messages in any of these watched channels |
+| `rules[].authorIds` | | Match messages from any of these users |
+| `rules[].roleIds` | | Match messages that mention any of these roles |
+| `rules[].pattern` | | Match a [Go regular expression](https://pkg.go.dev/regexp/syntax) against the message text, embed titles, descriptions, fields and footers, and button labels |
+| `api.listen` | `127.0.0.1:7777` | Listen address; must be loopback |
+| `api.replayBufferSize` | `200` | Events kept for replay, 1–255 |
+| `api.replayMaxAge` | `60s` | Oldest event a reconnecting client is sent |
+| `browser.chromePath` | Chrome's standard location | Chrome executable |
+| `browser.profileDir` | `~/.local/share/guildtap/chrome-profile` | Capture profile |
+| `browser.debugPort` | `9223` | Chrome's debug port; must differ from the API port |
+| `log.eventsFile` | `~/.local/share/guildtap/events.jsonl` | Audit log of every published event |
 
-```sh
-curl -N http://127.0.0.1:7777/events
-curl -sf http://127.0.0.1:7777/health
-```
+A rule needs at least one criterion and matches when all of its criteria match.
+Rules do not decide what is published: every message from a watched channel is,
+and rules only add their names to its `matchedRules`. A subscriber can then ask
+for `GET /events?rules=a,b` to receive only messages tagged with those rules,
+plus status events. `~/` is expanded in `profileDir` and `eventsFile`.
 
-Health returns 503 until the configured guild sessions are ready. A healthy
-socket is not proof that every selected channel has delivered announcements;
-channel coverage, reconnect behavior and sleep/wake still need validation in the
-actual source environment.
+## Subscribe from your programs
 
-## Subscribe from your program
+Any language can read the [HTTP/SSE contract](docs/api.md): connect to
+`GET /events`, read `message` and `status` events, and send `Last-Event-ID` when
+reconnecting to replay what you missed.
 
-The public packages have two responsibilities:
-
-- `event` owns schema-1 message, status, connection and overflow payloads.
-- `client` manages a persistent SSE subscription and delivers typed events into
-  a caller-owned, bounded channel. It handles reconnect cursors, retry hints,
-  heartbeat/idle detection, replay and gap notifications. It never runs your
-  application handlers on the stream reader.
-
-Add them to a Go module with:
+Go programs can use the client, which handles reconnects and resume, retry
+hints, heartbeat and idle detection, replay, and gap notices:
 
 ```sh
 go get github.com/alxmyth/guildtap@latest
 ```
 
-Import `github.com/alxmyth/guildtap/client` and, if you need the schema on its
-own, `github.com/alxmyth/guildtap/event`; `client.Message` and the other payload
-types are aliases of the `event` types. Run the complete metadata-only consumer
-example:
+```go
+stream, err := client.New(client.Options{Rules: []string{"release-alerts"}})
+if err != nil {
+	log.Fatal(err)
+}
+events := make(chan client.Event, 64)
+go func() { log.Fatal(stream.Run(context.Background(), events)) }()
+for ev := range events {
+	if m := ev.Message; m != nil && !m.Replayed {
+		fmt.Println(m.Channel.Name, m.ContentText, m.Links)
+	}
+}
+```
+
+Import `github.com/alxmyth/guildtap/client`. The payload types are aliases of
+those in `github.com/alxmyth/guildtap/event`, which you can import alone for the
+schema. The client delivers into your bounded channel and never runs your code
+on its stream reader. If the channel fills, `Run` returns
+`client.ErrSlowConsumer`; it never closes your channel. The
+[subscription example](examples/subscribe/) shows cancellation and error
+handling:
 
 ```sh
 go run ./examples/subscribe --endpoint http://127.0.0.1:7777/events
 ```
 
-It demonstrates the subscription lifecycle without browser actions or other
-side effects. For any other language, use the same [HTTP/SSE contract](docs/api.md).
-The service publishes every captured message in its watched channels; rules add
-optional tags. `GET /events?rules=a,b` filters messages by those tags while
-continuing to deliver status events.
+### What your application owns
 
-Applications own business filters, action authorization, processing concurrency,
-freshness policy, duplicate handling and side effects. A received event or
-reconnect cursor means delivery to a buffer, not successful application work.
-Treat message content, names, embeds, links and filenames as untrusted input;
-escape output appropriately and never interpolate Discord content into commands.
+Applications own business filters, action authorization, processing
+concurrency, freshness policy, duplicate handling and side effects. A received
+event or a reconnect cursor means delivery to a buffer, not that your
+application finished its work. Treat message content, names, embeds, links and
+filenames as untrusted input: escape output and never interpolate Discord
+content into commands.
 
-Delivery is bounded rather than durable:
+Delivery is bounded, not durable:
 
-- The server retains a limited in-memory replay window. Restart, expiry and
-  overflow can create gaps, which the protocol reports.
-- Replayed messages are marked. Decide whether they belong in your application's
-  processing policy; the service does not impose a browser-action policy.
-- A full SDK output channel returns `client.ErrSlowConsumer`. Consume promptly
-  and handle the returned error; the SDK does not close your channel.
-- A slow service subscriber is evicted independently rather than blocking other
-  subscribers. No exactly-once processing guarantee is made.
-
-See [architecture and ownership](docs/architecture.md), the
-[API contract](docs/api.md), and the [subscription example](examples/subscribe/).
-
-## Delivery performance
-
-The product's measurement boundary is message ingestion to consumer delivery,
-independent of the time an application spends opening a page or doing other work.
-The repository includes a reproducible loopback benchmark through the actual
-runner, normalization, rules, hub, HTTP SSE, SDK and consumer dequeue:
-
-```sh
-go test ./internal/runner -run '^$' -bench '^BenchmarkDispatchToConsumer$' -benchmem
-```
-
-Its starting point is a decoded gateway dispatch. Discord/network delay,
-Chrome/CDP receipt, source decompression/backlog, real disk I/O and application
-actions are outside that benchmark. `latencyMs` is cross-clock message age, not a
-service processing metric. Read the [measurement definitions and
-limitations](docs/performance.md) before interpreting results.
-
-There is no established production latency guarantee yet. Synchronous capture
-audit/diagnostic writes, source continuity, multi-channel delivery and sustained
-load remain reliability work. The benchmark provides a local baseline rather
-than proof of production p99 behavior.
-
-## Optional browser demonstration
-
-The [open-url example](examples/open-url/) is a standalone program, built and
-run separately from the service. It subscribes through the same public client as
-any consumer, defaults to dry run, and requires `--execute` for navigation. Its
-URL restrictions, freshness limit and duplicate policy are example application
-decisions, not restrictions on Discord messages or links published by this
-service.
+- The service keeps a limited in-memory replay window. A restart, expiry or
+  overflow can lose events, and the protocol reports the gap.
+- Replayed messages are marked. Decide whether your application should act on
+  them.
+- Deduplicate on `messageId`, since replays and reconnects can repeat events.
+- A slow subscriber is disconnected on its own rather than blocking the others.
+  There is no exactly-once guarantee.
 
 ## Run in the background on macOS
 
-Keep foreground capture stopped before loading the agent:
+Stop any foreground `run`, then install and load the launch agent:
 
 ```sh
 ./bin/guildtap install-agent --config guildtap.yaml
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.guildtap.plist
 ```
 
-`install-agent` records the executable's current absolute path and the absolute
-configuration path. Run it from the built binary rather than `go run`. Under
-launchd, relative YAML paths resolve against the agent's working directory, so
-use absolute paths or `~/` for `browser.profileDir` and `log.eventsFile`.
-`browser.chromePath` must name an absolute executable inside the Chrome app
-bundle and does not expand `~`.
+`install-agent` validates the configuration and records the absolute paths of
+the binary and the configuration, so run it from the built binary rather than
+`go run`. launchd starts the agent in another working directory, so
+`install-agent` refuses relative paths: use absolute paths or `~/` for
+`browser.profileDir` and `log.eventsFile`. `browser.chromePath` must be the
+absolute path of the executable inside the Chrome app bundle, and does not
+expand `~`.
 
-The agent restarts failed capture at most once every ten seconds. Its template
-is [launchd.plist.tmpl](cmd/guildtap/launchd.plist.tmpl). The plist is written
-only by `install-agent`, so after updating Guildtap run `install-agent` again,
-then `bootout` and `bootstrap` the agent, to pick up changed arguments such as
-the rotating `--log-file`.
+launchd restarts the agent when it exits, at most once every ten seconds. The
+agent's definition is [launchd.plist.tmpl](cmd/guildtap/launchd.plist.tmpl).
+Only `install-agent` writes the plist, so after updating Guildtap run it again,
+then `bootout` and `bootstrap` the agent to pick up changed arguments.
 
 | Operation | Command |
 |---|---|
-| Restart after replacing binary/config | `launchctl kickstart -k gui/$(id -u)/com.guildtap` |
+| Restart after replacing the binary or configuration | `launchctl kickstart -k gui/$(id -u)/com.guildtap` |
 | Stop and unload | `launchctl bootout gui/$(id -u)/com.guildtap` |
 | Inspect | `launchctl print gui/$(id -u)/com.guildtap` |
 
-Keep the Mac awake and disable Memory Saver in the dedicated profile for reliable
-background observation. Setup choices do not replace channel/recovery testing.
+For reliable capture, keep the Mac awake and turn off Memory Saver in the
+capture profile. Setup choices do not replace channel and recovery testing.
 
-## Local state and compatibility
+## Local state and privacy
 
-| Path | Purpose |
+| Path | Contents |
 |---|---|
-| `~/.local/share/guildtap/chrome-profile/` | Authenticated Discord capture profile |
-| `~/.local/share/guildtap/events.jsonl` | Full published-event audit log, mode `0600` |
-| `~/.local/share/guildtap/logs/` | Background agent log `guildtap.log`; launchd's `stdout.log` and `stderr.log` get only startup errors, the error the agent exits with, and panics |
+| `~/.local/share/guildtap/chrome-profile/` | The logged-in Discord capture profile |
+| `~/.local/share/guildtap/events.jsonl` | Every published event, mode `0600` |
+| `~/.local/share/guildtap/logs/` | The agent's log, `guildtap.log`. launchd's `stdout.log` and `stderr.log` get only startup errors, the error the agent exits with, and panics |
 
 The profile contains authenticated session data. Event streams and full audit
 logs contain message content, account/server/channel identifiers and URLs,
@@ -219,6 +267,42 @@ history. Keep profiles, private configs, captured messages and their rotated
 copies out of public uploads. Use synthetic IDs, names, timestamps and
 `example.com` URLs in shared fixtures and reports; replacing only message text
 can leave identifying metadata or private URL parameters behind.
+
+## Delivery performance
+
+A loopback benchmark measures delivery from a decoded gateway dispatch through
+the runner, normalization, rules, hub, HTTP SSE and client to the consumer's
+dequeue:
+
+```sh
+go test ./internal/runner -run '^$' -bench '^BenchmarkDispatchToConsumer$' -benchmem
+```
+
+It excludes Discord and network delay, Chrome's receipt and decompression, real
+disk I/O and your application's own work. A message's `latencyMs` is its age
+across two clocks, not the service's processing time. Read [delivery
+measurement](docs/performance.md) before interpreting results.
+
+There is no established production latency guarantee yet. Synchronous capture
+audit/diagnostic writes, source continuity, multi-channel delivery and sustained
+load remain reliability work. The benchmark provides a local baseline rather
+than proof of production p99 behavior.
+
+## Examples
+
+- [subscribe](examples/subscribe/) prints one JSON metadata record per event,
+  with no side effects.
+- [open-url](examples/open-url/) opens an approved URL from a matching message
+  in a separate Chrome profile. It is built and run apart from the service,
+  defaults to a dry run, and navigates only with `--execute`. Its URL
+  restrictions, freshness limit and duplicate policy are its own choices, not
+  limits on what Guildtap publishes.
+
+## Documentation
+
+- [Subscription API](docs/api.md): endpoints, event schema, replay and states.
+- [Service and consumer boundaries](docs/architecture.md): design and ownership.
+- [Delivery measurement](docs/performance.md): benchmark scope and results.
 
 ## Upgrading from discord-watch
 
