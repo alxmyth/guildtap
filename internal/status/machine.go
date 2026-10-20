@@ -164,7 +164,7 @@ func (m *Machine) degrade(id, reason string) {
 }
 
 // NeedsUser marks a condition only the user can fix, such as a watched
-// channel that is no longer visible. Nothing clears it: the guild stays
+// channel that was deleted. Nothing clears it: the guild stays
 // NeedsUser until the process restarts.
 func (m *Machine) NeedsUser(id, reason string) {
 	m.with(id, func(g *guild) { g.needsUser = reason })
