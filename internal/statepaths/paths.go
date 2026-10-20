@@ -1,0 +1,28 @@
+// Package statepaths selects persistent state locations without moving user data.
+package statepaths
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// DataDir uses the original data directory whenever it cannot be confirmed
+// absent. Keeping it first avoids silently changing Chrome profiles, including
+// when both directories exist or the original path cannot be inspected.
+func DataDir(home string) string {
+	legacy := filepath.Join(home, ".local", "share", "discord-watch")
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		return legacy
+	}
+	return filepath.Join(home, ".local", "share", "guildtap")
+}
+
+// CaptureProfiles returns both default capture locations, regardless of which
+// data directory is currently selected. Action examples must isolate both.
+func CaptureProfiles(home string) []string {
+	share := filepath.Join(home, ".local", "share")
+	return []string{
+		filepath.Join(share, "guildtap", "chrome-profile"),
+		filepath.Join(share, "discord-watch", "chrome-profile"),
+	}
+}

@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/browser"
-	"discord-watch/internal/config"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/hub"
-	"discord-watch/internal/rules"
-	"discord-watch/internal/status"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/hub"
+	"github.com/alxmyth/guildtap/internal/rules"
+	"github.com/alxmyth/guildtap/internal/status"
 )
 
 const gatewayURL = "wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream"

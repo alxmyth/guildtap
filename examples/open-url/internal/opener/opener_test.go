@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/browser"
+	"github.com/alxmyth/guildtap/internal/browser"
 )
 
 type fakeChrome struct {

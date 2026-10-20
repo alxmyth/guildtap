@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/client"
-	"discord-watch/internal/api"
-	"discord-watch/internal/config"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/hub"
-	"discord-watch/internal/rules"
+	"github.com/alxmyth/guildtap/client"
+	"github.com/alxmyth/guildtap/internal/api"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/hub"
+	"github.com/alxmyth/guildtap/internal/rules"
 )
 
 const (

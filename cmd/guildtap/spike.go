@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"discord-watch/internal/browser"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/snowflake"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/snowflake"
 )
 
 // windowFlags collects the repeatable --window GUILD_ID/CHANNEL_ID flag.

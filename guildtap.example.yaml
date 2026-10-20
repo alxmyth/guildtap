@@ -4,7 +4,7 @@ api:
   replayMaxAge: 60s
 browser:
   chromePath: ""            # empty = platform default
-  profileDir: ~/.local/share/discord-watch/chrome-profile
+  profileDir: "" # automatic: guildtap for fresh installs; retain existing legacy state
   debugPort: 9223
 watch:
   - guildId: "111111111111111111"
@@ -14,4 +14,4 @@ rules:
     channelIds: ["222222222222222222"]
     pattern: '(?i)build change detected|deploy (is )?live'
 log:
-  eventsFile: ~/.local/share/discord-watch/events.jsonl
+  eventsFile: "" # automatic under the selected state directory

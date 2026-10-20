@@ -12,7 +12,7 @@ const version = "dev"
 // commands maps a subcommand name to its entry point.
 var commands = map[string]func(args []string) error{
 	"version": func([]string) error {
-		fmt.Println("discord-watch " + version)
+		fmt.Println("guildtap " + version)
 		return nil
 	},
 	"login":         runLogin,
@@ -23,7 +23,7 @@ var commands = map[string]func(args []string) error{
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: discord-watch <command> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: guildtap <command> [flags]")
 	fmt.Fprintln(os.Stderr, "commands:")
 	for _, name := range slices.Sorted(maps.Keys(commands)) {
 		fmt.Fprintln(os.Stderr, "  "+name)

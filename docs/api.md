@@ -119,7 +119,7 @@ Per guild, `state` is one of `connecting`, `ok`, `reconnecting`, `degraded` or `
 - Treat the watcher as `down` when `/health` cannot be reached.
 
 
-The public Go packages are `discord-watch/event` (schema) and
-`discord-watch/client` (subscription transport). See the
+The public Go packages are `github.com/alxmyth/guildtap/event` (schema) and
+`github.com/alxmyth/guildtap/client` (subscription transport). See the
 [subscription example](../examples/subscribe/) for cancellation and stream-error
 handling, and [delivery measurements](performance.md) for timestamp boundaries.

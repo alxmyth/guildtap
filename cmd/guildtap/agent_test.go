@@ -19,7 +19,7 @@ import (
 // names it.
 func agentPlist(binary, configPath, logDir string) map[string]any {
 	return map[string]any{
-		"Label":                "com.discord-watch",
+		"Label":                "com.guildtap",
 		"ProgramArguments":     []any{binary, "run", "--config", configPath},
 		"RunAtLoad":            true,
 		"KeepAlive":            true,
@@ -32,9 +32,9 @@ func agentPlist(binary, configPath, logDir string) map[string]any {
 
 func TestRenderPlist(t *testing.T) {
 	for _, tc := range []struct{ name, binary, cfg, logDir string }{
-		{"plain paths", "/opt/discord-watch", "/etc/dw.yaml", "/var/log/dw"},
+		{"plain paths", "/opt/guildtap", "/etc/guildtap.yaml", "/var/log/guildtap"},
 		// text/template does no escaping, so writePlist must.
-		{"XML special characters", "/Users/r&d/bin/discord-watch", "/Users/r&d/<dw>.yaml", "/Users/r&d/logs"},
+		{"XML special characters", "/Users/r&d/bin/guildtap", "/Users/r&d/<guildtap>.yaml", "/Users/r&d/logs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "x.plist")
@@ -52,7 +52,7 @@ func TestEmbeddedTemplateMatchesPackaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(b) != plistTemplate {
-		t.Error("cmd/discord-watch/launchd.plist.tmpl differs from packaging/launchd.plist.tmpl; copy the packaging file over it")
+		t.Error("cmd/guildtap/launchd.plist.tmpl differs from packaging/launchd.plist.tmpl; copy the packaging file over it")
 	}
 }
 
@@ -185,8 +185,8 @@ func TestInstallAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logDir := filepath.Join(home, ".local", "share", "discord-watch", "logs")
-	assertPlist(t, filepath.Join(home, "Library", "LaunchAgents", "com.discord-watch.plist"),
+	logDir := filepath.Join(home, ".local", "share", "guildtap", "logs")
+	assertPlist(t, filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist"),
 		agentPlist(binary, filepath.Join(dir, "dw.yaml"), logDir))
 	// The files the plist names must already exist owner-only, so
 	// launchd never creates them with its own mode.
@@ -196,7 +196,7 @@ func TestInstallAgent(t *testing.T) {
 }
 
 func TestInstallAgentTightensExistingLogs(t *testing.T) {
-	home, _ := installEnv(t, validConfig)
+	home, dir := installEnv(t, validConfig)
 	logDir := filepath.Join(home, ".local", "share", "discord-watch", "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -212,9 +212,18 @@ func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
 		t.Fatal(err)
 	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPlist(t, filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist"),
+		agentPlist(binary, filepath.Join(dir, "dw.yaml"), logDir))
 	assertMode(t, stderrLog, 0o600)
 	if b, err := os.ReadFile(stderrLog); err != nil || string(b) != "earlier run\n" {
 		t.Errorf("stderr.log = %q (err %v), want its earlier contents kept", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".local", "share", "guildtap")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("legacy install created a new state root: %v", err)
 	}
 }
 
@@ -261,7 +270,7 @@ func TestInstallAgentAcceptsHomeAndBundlePaths(t *testing.T) {
 	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", "com.discord-watch.plist")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist")); err != nil {
 		t.Error(err)
 	}
 }
@@ -274,7 +283,7 @@ func TestInstallAgentWriteErrors(t *testing.T) {
 		dir           bool   // make blocked a directory rather than a file
 	}{
 		{"log directory", ".local", false},
-		{"log file", filepath.Join(".local", "share", "discord-watch", "logs", "stdout.log"), true},
+		{"log file", filepath.Join(".local", "share", "guildtap", "logs", "stdout.log"), true},
 		{"plist directory", "Library", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

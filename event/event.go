@@ -1,4 +1,4 @@
-// Package event owns the schema published by Discord Watch. Changes must be
+// Package event owns the schema published by Guildtap. Changes must be
 // additive; a breaking change bumps Schema. Message content, names, links, and
 // attachments originate in Discord and are untrusted application input.
 package event

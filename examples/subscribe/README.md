@@ -3,7 +3,7 @@
 This application consumes the public Go client and prints one JSON metadata
 record per event. It does not open browsers or perform business actions.
 
-Start the Discord Watch service first, then run from the repository root:
+Start the Guildtap service first, then run from the repository root:
 
 ```sh
 go run ./examples/subscribe

@@ -1,6 +1,6 @@
 # Service and consumer boundaries
 
-`discord-watch` offers Discord message subscriptions. Its stable integration
+`guildtap` offers Discord message subscriptions. Its stable integration
 surface is the SSE protocol and the public `event` and `client` Go packages.
 
 ```text
@@ -18,7 +18,7 @@ Dedicated Discord capture Chrome
 
 | Component | Owns |
 |---|---|
-| `cmd/discord-watch` and `internal/` | Source capture/recovery, configuration, normalization, generic filtering, publication and health |
+| `cmd/guildtap` and `internal/` | Source capture/recovery, configuration, normalization, generic filtering, publication and health |
 | `event/` | Public schema-1 wire payloads and nested values |
 | `client/` | SSE transport, decoding, reconnect/resume, continuity notifications and bounded delivery |
 | `examples/subscribe/` | Minimal metadata-only subscription lifecycle |

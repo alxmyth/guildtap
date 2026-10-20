@@ -6,10 +6,10 @@ import (
 	"net/url"
 	"time"
 
-	"discord-watch/internal/api"
-	"discord-watch/internal/browser"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/normalize"
+	"github.com/alxmyth/guildtap/internal/api"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/normalize"
 )
 
 // recentLatencies is how many latencyMs values /health reports.

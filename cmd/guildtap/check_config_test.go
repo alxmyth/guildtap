@@ -25,7 +25,7 @@ rules:
     channelIds: ["2"]
     pattern: '(?i)available'
 `
-	path := filepath.Join(dir, "discord-watch.yaml")
+	path := filepath.Join(dir, "guildtap.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

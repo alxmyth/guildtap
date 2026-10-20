@@ -16,14 +16,14 @@ import (
 	"sync"
 	"time"
 
-	"discord-watch/event"
-	"discord-watch/internal/api"
-	"discord-watch/internal/browser"
-	"discord-watch/internal/config"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/hub"
-	"discord-watch/internal/rules"
-	"discord-watch/internal/status"
+	"github.com/alxmyth/guildtap/event"
+	"github.com/alxmyth/guildtap/internal/api"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/hub"
+	"github.com/alxmyth/guildtap/internal/rules"
+	"github.com/alxmyth/guildtap/internal/status"
 )
 
 // relaunchBackoff is the wait before each Chrome relaunch in a crash loop;
@@ -161,7 +161,7 @@ func (r *Runner) serve(ctx context.Context, ln net.Listener, handler http.Handle
 		var wait time.Duration
 		wait, step = relaunchWait(step, up, err)
 		if inUse(err) {
-			// Another Chrome owns the profile (e.g. `discord-watch login`
+			// Another Chrome owns the profile (e.g. `guildtap login`
 			// is still open) or another process owns the debug port. Never
 			// attach to either; wait for it to go away.
 			r.log.Error("chrome profile or debug port in use; waiting", "err", err, "in", wait)

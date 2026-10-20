@@ -1,4 +1,4 @@
-# discord-watch
+# Guildtap
 
 A local service that publishes messages from selected Discord channels to other
 programs. Subscribe over Server-Sent Events (SSE), or use the public Go client.
@@ -27,18 +27,18 @@ you configure. The optional background agent uses macOS launchd. The API is a
 local, single-user interface; it is not a hosted or multi-tenant service.
 
 ```sh
-go build -o bin/discord-watch ./cmd/discord-watch
-cp discord-watch.example.yaml discord-watch.yaml
+go build -o bin/guildtap ./cmd/guildtap
+cp guildtap.example.yaml guildtap.yaml
 ```
 
-Fill in the guild/channel IDs in `discord-watch.yaml`. In Discord, enable
+Fill in the guild/channel IDs in `guildtap.yaml`. In Discord, enable
 Developer Mode under Settings → Advanced, then use Copy Server ID / Copy Channel
 ID. Complete membership screening manually before watching a channel.
 
 Log in using the dedicated capture profile:
 
 ```sh
-./bin/discord-watch login
+./bin/guildtap login
 ```
 
 Quit that dedicated Chrome instance or stop the login helper with Ctrl-C before
@@ -49,8 +49,8 @@ If you customize the capture profile or executable in YAML, pass matching
 Validate configuration without launching Chrome or opening a listener, then run:
 
 ```sh
-./bin/discord-watch check-config --config discord-watch.yaml
-./bin/discord-watch run --config discord-watch.yaml
+./bin/guildtap check-config --config guildtap.yaml
+./bin/guildtap run --config guildtap.yaml
 ```
 
 The default endpoint is `http://127.0.0.1:7777`. In another terminal:
@@ -143,8 +143,8 @@ published by this service.
 Keep foreground capture stopped before loading the agent:
 
 ```sh
-./bin/discord-watch install-agent --config discord-watch.yaml
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.discord-watch.plist
+./bin/guildtap install-agent --config guildtap.yaml
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.guildtap.plist
 ```
 
 `install-agent` records the executable's current absolute path and the absolute
@@ -155,13 +155,13 @@ use absolute paths or `~/` for `browser.profileDir` and `log.eventsFile`.
 bundle and does not expand `~`.
 
 The agent restarts failed capture at most once every ten seconds. Its template
-is [launchd.plist.tmpl](cmd/discord-watch/launchd.plist.tmpl).
+is [launchd.plist.tmpl](cmd/guildtap/launchd.plist.tmpl).
 
 | Operation | Command |
 |---|---|
-| Restart after replacing binary/config | `launchctl kickstart -k gui/$(id -u)/com.discord-watch` |
-| Stop and unload | `launchctl bootout gui/$(id -u)/com.discord-watch` |
-| Inspect | `launchctl print gui/$(id -u)/com.discord-watch` |
+| Restart after replacing binary/config | `launchctl kickstart -k gui/$(id -u)/com.guildtap` |
+| Stop and unload | `launchctl bootout gui/$(id -u)/com.guildtap` |
+| Inspect | `launchctl print gui/$(id -u)/com.guildtap` |
 
 Keep the Mac awake and disable Memory Saver in the dedicated profile for reliable
 background observation. Setup choices do not replace channel/recovery testing.
@@ -170,9 +170,14 @@ background observation. Setup choices do not replace channel/recovery testing.
 
 | Path | Purpose |
 |---|---|
-| `~/.local/share/discord-watch/chrome-profile/` | Authenticated Discord capture profile |
-| `~/.local/share/discord-watch/events.jsonl` | Full published-event audit log, mode `0600` |
-| `~/.local/share/discord-watch/logs/` | Background agent stdout/stderr |
+| `~/.local/share/guildtap/chrome-profile/` | Authenticated Discord capture profile |
+| `~/.local/share/guildtap/events.jsonl` | Full published-event audit log, mode `0600` |
+| `~/.local/share/guildtap/logs/` | Background agent stdout/stderr |
+
+Fresh installs use the `guildtap` state directory. When the legacy
+`~/.local/share/discord-watch` directory exists, defaults consistently reuse it,
+even if a new `guildtap` directory also exists. Existing explicit configuration
+paths are preserved; authenticated profiles are never moved automatically.
 
 The profile contains authenticated session data. Event streams and full audit
 logs contain message content, account/server/channel identifiers and URLs,
@@ -190,18 +195,17 @@ can leave identifying metadata or private URL parameters behind.
 
 Consumers using the Go SDK can keep the existing `client.Message` and nested
 aliases; the authoritative schema now lives in public `event`. The wire remains
-schema 1. Repository naming and canonical module publication are intentionally
-deferred. Until a repository name is chosen under `github.com/alxmyth`, the local
-module remains `discord-watch`. An external application can use a local checkout:
+schema 1. The canonical Go module path is `github.com/alxmyth/guildtap`.
+Repository creation and release publication are separate steps; until it is
+published, an external application can use this checkout with a local replacement:
 
 ```sh
-go mod edit -require=discord-watch@v0.0.0
-go mod edit -replace=discord-watch=/absolute/path/to/checkout
+go mod edit -require=github.com/alxmyth/guildtap@v0.0.0
+go mod edit -replace=github.com/alxmyth/guildtap=/absolute/path/to/guildtap
 ```
 
-Import `discord-watch/client` and `discord-watch/event` with that replacement.
-These local import paths will change when the final module path is selected;
-no release or repository has been published by this refactor.
+Import `github.com/alxmyth/guildtap/client` and
+`github.com/alxmyth/guildtap/event`.
 
 Older configurations may contain an ineffective notification block:
 

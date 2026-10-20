@@ -1,4 +1,4 @@
-// Command subscribe demonstrates an application-owned Discord Watch subscription.
+// Command subscribe demonstrates an application-owned Guildtap subscription.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"discord-watch/client"
+	"github.com/alxmyth/guildtap/client"
 )
 
 func main() {

@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 // Item is one delivered event: exactly one of Event or Status is set.

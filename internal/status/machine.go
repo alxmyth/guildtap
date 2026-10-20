@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 type GuildState string

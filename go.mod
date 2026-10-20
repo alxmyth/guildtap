@@ -1,4 +1,4 @@
-module discord-watch
+module github.com/alxmyth/guildtap
 
 go 1.27.1
 

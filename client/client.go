@@ -1,4 +1,4 @@
-// Package client consumes the Discord Watch event stream. A delivered event is
+// Package client consumes the Guildtap event stream. A delivered event is
 // a receipt, not an acknowledgement that an application action has completed.
 package client
 
@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 const Schema = event.Schema

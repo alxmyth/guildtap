@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"discord-watch/event"
-	"discord-watch/internal/snowflake"
+	"github.com/alxmyth/guildtap/event"
+	"github.com/alxmyth/guildtap/internal/snowflake"
 )
 
 // Names resolves IDs to display names; unknown IDs yield "".

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"discord-watch/internal/cdp"
+	"github.com/alxmyth/guildtap/internal/cdp"
 )
 
 // Sink receives the page events the watcher needs. Methods are called from

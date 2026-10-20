@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 type Options struct {

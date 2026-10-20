@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"discord-watch/internal/config"
-	"discord-watch/internal/rules"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/rules"
 )
 
 // runCheckConfig performs the same configuration and rule checks as run without
@@ -19,7 +19,7 @@ func runCheckConfig(args []string) error {
 
 func checkConfig(args []string, output io.Writer) error {
 	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
-	cfgPath := fs.String("config", "discord-watch.yaml", "config file")
+	cfgPath := fs.String("config", "guildtap.yaml", "config file")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

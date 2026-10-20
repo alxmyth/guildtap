@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/internal/browser"
-	"discord-watch/internal/gateway"
-	"discord-watch/internal/snowflake"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/gateway"
+	"github.com/alxmyth/guildtap/internal/snowflake"
 )
 
 // secret marks fixture values that must never reach a JSONL record or a

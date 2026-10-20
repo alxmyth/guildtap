@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"discord-watch/internal/browser"
+	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
 // defaultProfileDir is the --profile default of login and spike. It is empty
@@ -22,7 +23,7 @@ func defaultProfileDir() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".local", "share", "discord-watch", "chrome-profile")
+	return filepath.Join(statepaths.DataDir(home), "chrome-profile")
 }
 
 var errNoProfile = errors.New("no Chrome profile directory: pass --profile (the default needs a home directory)")

@@ -3,6 +3,7 @@
 /dist/
 
 # Local config and runtime data
+guildtap.yaml
 discord-watch.yaml
 *.jsonl
 .worktrees/
@@ -10,4 +11,5 @@ discord-watch.yaml
 # Tooling
 .DS_Store
 *.local.json
+/guildtap
 /discord-watch

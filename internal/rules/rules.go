@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"strings"
 
-	"discord-watch/event"
-	"discord-watch/internal/config"
+	"github.com/alxmyth/guildtap/event"
+	"github.com/alxmyth/guildtap/internal/config"
 )
 
 type rule struct {

@@ -28,12 +28,14 @@ binary, build with `go build -o ./bin/open-url ./examples/open-url` and invoke
 been removed; these are the replacement commands.
 
 Execution starts a separate Chrome profile at
-`~/.local/share/discord-watch/action-profile`, debug port `9224`, and prepares an
+`~/.local/share/guildtap/action-profile`, debug port `9224`, and prepares an
 idle window before connecting to the event stream. The first approved alert
 navigates that warm window; later actions for the same URL focus it without
 reloading. A different destination requires a separate process. The capture
 profile and its Discord windows are kept separate. This example profile does
-not inherit website logins from ordinary Chrome. Closing the example closes
+not inherit website logins from ordinary Chrome. Existing installations with
+`~/.local/share/discord-watch` retain that state root by default; the guard rejects
+capture profiles under both names, including aliases. Closing the example closes
 only the Chrome instance it launched.
 
 Only live messages from the configured guild, channel, and author whose `links`

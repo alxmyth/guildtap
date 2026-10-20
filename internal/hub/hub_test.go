@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 type fakeClock struct{ t time.Time }

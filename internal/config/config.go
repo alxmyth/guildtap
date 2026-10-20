@@ -1,4 +1,4 @@
-// Package config loads and validates discord-watch.yaml.
+// Package config loads and validates guildtap.yaml.
 package config
 
 import (
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alxmyth/guildtap/internal/statepaths"
 	"gopkg.in/yaml.v3"
 )
 
@@ -107,7 +108,7 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults(home string) {
-	dataDir := filepath.Join(home, ".local", "share", "discord-watch")
+	dataDir := statepaths.DataDir(home)
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:7777"
 	}

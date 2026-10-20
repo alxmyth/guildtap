@@ -9,15 +9,15 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"discord-watch/internal/config"
-	"discord-watch/internal/hub"
-	"discord-watch/internal/rules"
-	"discord-watch/internal/runner"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/hub"
+	"github.com/alxmyth/guildtap/internal/rules"
+	"github.com/alxmyth/guildtap/internal/runner"
 )
 
 func runRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	cfgPath := fs.String("config", "discord-watch.yaml", "config file")
+	cfgPath := fs.String("config", "guildtap.yaml", "config file")
 	debug := fs.Bool("debug", false, "debug logging")
 	if err := fs.Parse(args); err != nil {
 		return err

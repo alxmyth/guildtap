@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"discord-watch/client"
-	"discord-watch/examples/open-url/internal/action"
+	"github.com/alxmyth/guildtap/client"
+	"github.com/alxmyth/guildtap/examples/open-url/internal/action"
 )
 
 func awaitActorCondition(t *testing.T, description string, condition func() bool) {

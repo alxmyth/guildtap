@@ -27,6 +27,8 @@ func write(t *testing.T, body string) string {
 }
 
 func TestLoadDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	cfg, err := Load(write(t, minimal))
 	if err != nil {
 		t.Fatal(err)
@@ -34,10 +36,10 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.API.Listen != "127.0.0.1:7777" || cfg.API.ReplayBufferSize != 200 || cfg.API.ReplayMaxAge != 60*time.Second {
 		t.Errorf("api defaults: %+v", cfg.API)
 	}
-	if cfg.Browser.DebugPort != 9223 || !strings.HasSuffix(cfg.Browser.ProfileDir, "/discord-watch/chrome-profile") || strings.HasPrefix(cfg.Browser.ProfileDir, "~") {
+	if cfg.Browser.DebugPort != 9223 || cfg.Browser.ProfileDir != filepath.Join(home, ".local", "share", "guildtap", "chrome-profile") {
 		t.Errorf("browser defaults: %+v", cfg.Browser)
 	}
-	if !strings.HasSuffix(cfg.Log.EventsFile, "/discord-watch/events.jsonl") {
+	if cfg.Log.EventsFile != filepath.Join(home, ".local", "share", "guildtap", "events.jsonl") {
 		t.Errorf("log default: %+v", cfg.Log)
 	}
 	if !cfg.Watched("222") || cfg.Watched("999") {
@@ -48,11 +50,52 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadExpandsBareTilde(t *testing.T) {
-	home, err := os.UserHomeDir()
+func TestLoadKeepsLegacyStateDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		both bool
+	}{{"legacy", false}, {"both roots", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			legacy := filepath.Join(home, ".local", "share", "discord-watch")
+			if err := os.MkdirAll(legacy, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.both {
+				if err := os.MkdirAll(filepath.Join(home, ".local", "share", "guildtap"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := Load(write(t, minimal))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
+				t.Fatalf("legacy defaults changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
+			}
+		})
+	}
+}
+
+func TestLoadPreservesExplicitLegacyPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// The legacy root is absent, so defaults would use guildtap. Explicit
+	// settings still keep their original locations and normal ~/ expansion.
+	legacy := filepath.Join(home, ".local", "share", "discord-watch")
+	cfg, err := Load(write(t, minimal+"browser: {profileDir: ~/.local/share/discord-watch/chrome-profile}\nlog: {eventsFile: ~/.local/share/discord-watch/events.jsonl}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
+		t.Fatalf("explicit paths changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
+	}
+}
+
+func TestLoadExpandsBareTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	cfg, err := Load(write(t, minimal+"browser: {profileDir: \"~\"}\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +106,7 @@ func TestLoadExpandsBareTilde(t *testing.T) {
 }
 
 func TestLoadAcceptsLoopbackListens(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, listen := range []string{"localhost:7777", "[::1]:7777"} {
 		t.Run(listen, func(t *testing.T) {
 			cfg, err := Load(write(t, minimal+"api: {listen: \""+listen+"\"}\n"))
@@ -77,6 +121,7 @@ func TestLoadAcceptsLoopbackListens(t *testing.T) {
 }
 
 func TestLoadRejects(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct{ name, body, want string }{
 		{"empty file", ``, "config: empty file"},
 		{"empty watch", `watch: []`, "at least one guild"},

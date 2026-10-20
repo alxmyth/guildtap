@@ -13,7 +13,8 @@ import (
 	"strings"
 	"text/template"
 
-	"discord-watch/internal/config"
+	"github.com/alxmyth/guildtap/internal/config"
+	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
 // go:embed cannot reach outside the package directory, so this is a copy of
@@ -49,7 +50,7 @@ func xmlText(s string) string {
 
 func runInstallAgent(args []string) error {
 	fs := flag.NewFlagSet("install-agent", flag.ContinueOnError)
-	cfgPath := fs.String("config", "discord-watch.yaml", "config file the agent will run with")
+	cfgPath := fs.String("config", "guildtap.yaml", "config file the agent will run with")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -91,7 +92,7 @@ func installAgent(cfgPath string) error {
 	}
 	// Owner-only: launchd appends the agent's stdout and stderr here and
 	// never rotates them.
-	logDir := filepath.Join(home, ".local", "share", "discord-watch", "logs")
+	logDir := filepath.Join(statepaths.DataDir(home), "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
@@ -108,13 +109,13 @@ func installAgent(cfgPath string) error {
 			return err
 		}
 	}
-	out := filepath.Join(home, "Library", "LaunchAgents", "com.discord-watch.plist")
+	out := filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist")
 	if err := writePlist(out, binary, cfgAbs, logDir); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s\n  runs: %s run --config %s\n  logs: %s\n\n", out, binary, cfgAbs, logDir)
 	fmt.Printf("Load it with:\n  launchctl bootstrap gui/$(id -u) %s\n", out)
-	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/com.discord-watch")
+	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/com.guildtap")
 	return nil
 }
 

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"discord-watch/event"
-	"discord-watch/internal/hub"
+	"github.com/alxmyth/guildtap/event"
+	"github.com/alxmyth/guildtap/internal/hub"
 )
 
 const defaultPingInterval = 15 * time.Second

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"discord-watch/event"
+	"github.com/alxmyth/guildtap/event"
 )
 
 // These schema-1 fixtures are independent of Go type definitions. Keep their

@@ -16,9 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"discord-watch/client"
-	"discord-watch/examples/open-url/internal/action"
-	"discord-watch/examples/open-url/internal/opener"
+	"github.com/alxmyth/guildtap/client"
+	"github.com/alxmyth/guildtap/examples/open-url/internal/action"
+	"github.com/alxmyth/guildtap/examples/open-url/internal/opener"
+	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
 type actOptions struct {
@@ -43,7 +44,7 @@ func parseActOptions(args []string) (actOptions, error) {
 	fs.StringVar(&o.author, "author", "", "trusted Discord author ID (required)")
 	fs.StringVar(&o.destination, "url", "", "exact approved HTTPS destination (required)")
 	fs.BoolVar(&o.execute, "execute", false, "enable navigation; default is dry run")
-	fs.StringVar(&o.profile, "profile", filepath.Join(home, ".local", "share", "discord-watch", "action-profile"), "separate action Chrome profile")
+	fs.StringVar(&o.profile, "profile", filepath.Join(statepaths.DataDir(home), "action-profile"), "separate action Chrome profile")
 	fs.StringVar(&o.chrome, "chrome", "", "Chrome executable (default: platform default)")
 	fs.IntVar(&o.port, "port", 9224, "separate Chrome debug port")
 	fs.IntVar(&o.queue, "queue", 16, "maximum pending actions")
@@ -87,9 +88,10 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	capture := filepath.Join(home, ".local", "share", "discord-watch", "chrome-profile")
-	if sameDirectory(o.profile, capture) {
-		return o, errors.New("open-url: action and Discord capture profiles must be separate")
+	for _, capture := range statepaths.CaptureProfiles(home) {
+		if sameDirectory(o.profile, capture) {
+			return o, errors.New("open-url: action and Discord capture profiles must be separate")
+		}
 	}
 	return o, nil
 }

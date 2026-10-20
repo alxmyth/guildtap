@@ -23,12 +23,12 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"discord-watch/internal/cdp"
+	"github.com/alxmyth/guildtap/internal/cdp"
 )
 
 // fakeChromeEnv, when set, makes the test binary act as a fake Chrome (see
 // runFakeChrome) so Launch and Close can be tested without a real browser.
-const fakeChromeEnv = "DISCORD_WATCH_FAKE_CHROME"
+const fakeChromeEnv = "GUILDTAP_FAKE_CHROME"
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(fakeChromeEnv); mode != "" {
@@ -621,8 +621,8 @@ func TestCloseKillsAfterTimeout(t *testing.T) {
 }
 
 func TestLaunchReal(t *testing.T) {
-	if os.Getenv("DISCORD_WATCH_CHROME_TEST") == "" {
-		t.Skip("set DISCORD_WATCH_CHROME_TEST=1 to launch real Chrome")
+	if os.Getenv("GUILDTAP_CHROME_TEST") == "" {
+		t.Skip("set GUILDTAP_CHROME_TEST=1 to launch real Chrome")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"discord-watch/internal/cdp"
+	"github.com/alxmyth/guildtap/internal/cdp"
 )
 
 // Options configures Launch.
