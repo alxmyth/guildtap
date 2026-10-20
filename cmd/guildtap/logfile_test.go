@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -110,23 +111,37 @@ func TestRotatingLogOversizedWrite(t *testing.T) {
 	assertContent(t, path, "abcdefghij")
 }
 
-// A failed rotation must not leave the log broken until a restart.
-func TestRotatingLogRecoversFromFailedRotation(t *testing.T) {
-	l, path := openTestLog(t, 4)
-	writeLog(t, l, "aaaa")
+// A failed rotation keeps every record and tries again a sixteenth of the cap
+// later.
+func TestRotatingLogFailedRotationKeepsRecords(t *testing.T) {
+	l, path := openTestLog(t, 32)
+	writeLog(t, l, strings.Repeat("a", 32))
 	// rename cannot replace a directory with a file.
 	if err := os.Mkdir(path+".1", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Write([]byte("bb")); err == nil {
-		t.Fatal("Write rotated over a directory")
-	}
+	writeLog(t, l, "b") // past the cap; next try once 34 bytes would be passed
 	if err := os.Remove(path + ".1"); err != nil {
 		t.Fatal(err)
 	}
-	writeLog(t, l, "cc")
-	assertContent(t, path+".1", "aaaa")
-	assertContent(t, path, "cc")
+	writeLog(t, l, "c") // reaches 34
+	assertNotExist(t, path+".1")
+	writeLog(t, l, "dd")
+	assertContent(t, path+".1", strings.Repeat("a", 32)+"bc")
+	assertContent(t, path, "dd")
+}
+
+// A log removed while open is recreated at the next rotation.
+func TestRotatingLogRecreatesRemovedLog(t *testing.T) {
+	l, path := openTestLog(t, 4)
+	writeLog(t, l, "aaaa")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, l, "bb")
+	assertNotExist(t, path+".1")
+	assertContent(t, path, "bb")
+	assertMode(t, path, 0o600)
 }
 
 func TestRotatingLogWriteAfterClose(t *testing.T) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"sync"
 )
@@ -17,10 +19,12 @@ type rotatingLog struct {
 	path     string
 	maxBytes int64
 
-	mu     sync.Mutex
-	f      *os.File // nil after a failed rotation, until a Write reopens path
-	size   int64
-	closed bool
+	mu   sync.Mutex
+	f    *os.File
+	size int64
+	// retryAt, after a failed rotation, is the size at which to try again.
+	retryAt int64
+	closed  bool
 }
 
 // openLog opens path for appending, creating it if missing.
@@ -34,7 +38,7 @@ func openLog(path string, maxBytes int64) (*rotatingLog, error) {
 
 // open opens l.path and records its size, which counts toward the cap.
 // O_CREATE keeps an existing file's mode, so Chmod tightens one left by an
-// earlier version.
+// earlier version. On failure l is unchanged.
 func (l *rotatingLog) open() error {
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -55,20 +59,21 @@ func (l *rotatingLog) open() error {
 // Write appends p, first rotating when the file is not empty and p would take
 // it past maxBytes. A p larger than maxBytes thus lands alone in a fresh file
 // instead of rotating without end.
+//
+// A failed rotation never drops p: losing audit records is worse than passing
+// the cap. p goes to the current file, and rotation is tried again once
+// another sixteenth of the cap has been written.
 func (l *rotatingLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
 		return 0, os.ErrClosed
 	}
-	if l.f == nil {
-		if err := l.open(); err != nil {
-			return 0, err
-		}
-	}
-	if l.size > 0 && l.size+int64(len(p)) > l.maxBytes {
-		if err := l.rotate(); err != nil {
-			return 0, err
+	if l.size > 0 && l.size+int64(len(p)) > max(l.maxBytes, l.retryAt) {
+		if l.rotate() == nil {
+			l.retryAt = 0
+		} else {
+			l.retryAt = l.size + l.maxBytes/16
 		}
 	}
 	n, err := l.f.Write(p)
@@ -76,30 +81,29 @@ func (l *rotatingLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// rotate replaces path+".1" with the current file and opens a fresh one. On
-// failure it leaves l.f nil, so the next Write reopens path and tries again
-// rather than the log staying broken until a restart.
+// rotate renames the open file to path+".1" and opens a fresh path; on failure
+// the current file stays open. A missing path, renamed by a rotation whose
+// reopen failed or removed by hand, needs only the reopen.
 func (l *rotatingLog) rotate() error {
-	err := l.f.Close()
-	l.f = nil
-	if err != nil {
+	if err := os.Rename(l.path, l.path+".1"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(l.path, l.path+".1"); err != nil {
+	old := l.f
+	if err := l.open(); err != nil {
 		return err
 	}
-	return l.open()
+	// Every record is already written, so a Close error loses nothing.
+	_ = old.Close()
+	return nil
 }
 
 // Close closes the file; later Writes fail.
 func (l *rotatingLog) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.closed = true
-	if l.f == nil {
+	if l.closed {
 		return nil
 	}
-	err := l.f.Close()
-	l.f = nil
-	return err
+	l.closed = true
+	return l.f.Close()
 }
