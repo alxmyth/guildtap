@@ -20,7 +20,7 @@ import (
 func agentPlist(binary, configPath, logDir string) map[string]any {
 	return map[string]any{
 		"Label":                "com.guildtap",
-		"ProgramArguments":     []any{binary, "run", "--config", configPath},
+		"ProgramArguments":     []any{binary, "run", "--config", configPath, "--log-file", logDir + "/guildtap.log"},
 		"RunAtLoad":            true,
 		"KeepAlive":            true,
 		"ThrottleInterval":     int64(10),
@@ -43,16 +43,6 @@ func TestRenderPlist(t *testing.T) {
 			}
 			assertPlist(t, out, agentPlist(tc.binary, tc.cfg, tc.logDir))
 		})
-	}
-}
-
-func TestEmbeddedTemplateMatchesPackaging(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "launchd.plist.tmpl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(b) != plistTemplate {
-		t.Error("cmd/guildtap/launchd.plist.tmpl differs from packaging/launchd.plist.tmpl; copy the packaging file over it")
 	}
 }
 

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -19,6 +21,7 @@ func runRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
 	debug := fs.Bool("debug", false, "debug logging")
+	logPath := fs.String("log-file", "", fmt.Sprintf("write the log to this file instead of stderr, moving it to <file>.1 at %d MiB", logMaxBytes>>20))
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -26,7 +29,21 @@ func runRun(args []string) error {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	// launchd never rotates the agent's stderr file, and this log gains a
+	// line per message, so the agent is given a --log-file that run rotates.
+	var logOut io.Writer = os.Stderr
+	if *logPath != "" {
+		if err := os.MkdirAll(filepath.Dir(*logPath), 0o700); err != nil {
+			return err
+		}
+		logFile, err := openLog(*logPath, logMaxBytes)
+		if err != nil {
+			return err
+		}
+		defer logFile.Close()
+		logOut = logFile
+	}
+	log := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log)
 
 	cfg, err := config.Load(*cfgPath)
@@ -40,17 +57,18 @@ func runRun(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(cfg.Log.EventsFile), 0o700); err != nil {
 		return err
 	}
-	// The log holds full message content, so it is owner-only.
-	logFile, err := os.OpenFile(cfg.Log.EventsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The log holds full message content, so it is owner-only. It gains a
+	// line per message, so it is capped too.
+	eventsLog, err := openLog(cfg.Log.EventsFile, logMaxBytes)
 	if err != nil {
 		return err
 	}
 	// Closed only after Run returns, when nothing publishes any more.
-	defer logFile.Close()
+	defer eventsLog.Close()
 
 	h := hub.New(hub.Options{
 		BufferSize: cfg.API.ReplayBufferSize, MaxAge: cfg.API.ReplayMaxAge,
-		QueueSize: config.SubscriberQueueSize, EventsLog: logFile, Logger: log,
+		QueueSize: config.SubscriberQueueSize, EventsLog: eventsLog, Logger: log,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

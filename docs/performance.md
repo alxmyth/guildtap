@@ -52,8 +52,9 @@ distribution or loss guarantee under load.
 
 ## Remaining performance work
 
-- Audit JSONL writes are synchronous after fanout; a blocked disk can delay the
-  next message and eventually back up source decoding.
+- Audit JSONL writes are synchronous after fanout, as is the file rotation
+  (rename, reopen, close) before writes would cross 64 MiB; a blocked disk can
+  delay the next message and eventually back up source decoding.
 - Capture message/overflow diagnostics also write synchronously, including an
   overflow warning under the hub lock.
 - Serial measurements do not establish burst fairness, slow-subscriber recovery,

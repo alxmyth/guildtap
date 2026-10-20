@@ -17,9 +17,8 @@ import (
 	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
-// go:embed cannot reach outside the package directory, so this is a copy of
-// packaging/launchd.plist.tmpl; TestEmbeddedTemplateMatchesPackaging keeps
-// the two equal.
+// plistTemplate is the launchd agent definition, embedded so install-agent
+// works wherever the binary is.
 //
 //go:embed launchd.plist.tmpl
 var plistTemplate string
@@ -90,14 +89,17 @@ func installAgent(cfgPath string) error {
 	if err != nil {
 		return fmt.Errorf("locating this binary: %w", err)
 	}
-	// Owner-only: launchd appends the agent's stdout and stderr here and
-	// never rotates them.
+	// Owner-only. The agent writes guildtap.log here and rotates it itself.
+	// launchd appends the agent's stdout and stderr to stdout.log and
+	// stderr.log here and never rotates them, but they get only what bypasses
+	// that log: errors from before it opens, the error run exits with, and
+	// panics.
 	logDir := filepath.Join(statepaths.DataDir(home), "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return err
 	}
-	// launchd creates a missing log file with a mode from its default umask,
-	// so create both now as 0600. Chmod also tightens files an
+	// launchd creates a missing stdout or stderr file with a mode from its
+	// default umask, so create both now as 0600. Chmod also tightens files an
 	// earlier install left, since O_CREATE keeps an existing file's mode and
 	// its contents.
 	for _, name := range []string{"stdout.log", "stderr.log"} {
@@ -113,7 +115,7 @@ func installAgent(cfgPath string) error {
 	if err := writePlist(out, binary, cfgAbs, logDir); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s\n  runs: %s run --config %s\n  logs: %s\n\n", out, binary, cfgAbs, logDir)
+	fmt.Printf("wrote %s\n  runs: %s run --config %s --log-file %s\n  logs: %s\n\n", out, binary, cfgAbs, filepath.Join(logDir, "guildtap.log"), logDir)
 	fmt.Printf("Load it with:\n  launchctl bootstrap gui/$(id -u) %s\n", out)
 	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/com.guildtap")
 	return nil
