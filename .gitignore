@@ -7,6 +7,7 @@ guildtap.yaml
 discord-watch.yaml
 *.jsonl
 .worktrees/
+/samples/
 
 # Tooling
 .DS_Store
