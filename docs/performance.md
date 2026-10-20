@@ -91,5 +91,5 @@ test duration includes setup and benchmark calibration. Adaptive iteration count
 differ; these cases are not a matched-load comparison, and their differences
 must not be attributed solely to audit encoding.
 
-A controlled quieter run and sustained/burst tests
-with actual disk logging are needed before selecting or asserting a delivery SLO.
+A controlled quieter run and sustained/burst tests with actual disk logging are
+needed before selecting or asserting a delivery SLO.

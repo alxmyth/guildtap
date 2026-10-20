@@ -219,5 +219,3 @@ Remove the entire `alerts` block before using `check-config` with this version.
 Those settings never sent notifications and are no longer accepted. Notifications
 belong in consumers subscribing to message or health events. Existing scripts
 using `discord-watch act` should use the separate open-url example instead.
-
-Browser timings describe example actions rather than service-delivery guarantees.
