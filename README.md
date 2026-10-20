@@ -177,7 +177,10 @@ use absolute paths or `~/` for `browser.profileDir` and `log.eventsFile`.
 bundle and does not expand `~`.
 
 The agent restarts failed capture at most once every ten seconds. Its template
-is [launchd.plist.tmpl](cmd/guildtap/launchd.plist.tmpl).
+is [launchd.plist.tmpl](cmd/guildtap/launchd.plist.tmpl). The plist is written
+only by `install-agent`, so after updating Guildtap run `install-agent` again,
+then `bootout` and `bootstrap` the agent, to pick up changed arguments such as
+the rotating `--log-file`.
 
 | Operation | Command |
 |---|---|
