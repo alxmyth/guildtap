@@ -120,64 +120,22 @@ func TestSubscriptionLostDegradedWithHold(t *testing.T) {
 	}
 }
 
-func TestNeedsUserHoldAndRetrigger(t *testing.T) {
+func TestNeedsUserPersistsUntilRestart(t *testing.T) {
 	h := newHarness(t, "g1")
 	h.up("g1")
-	h.m.NeedsUser("g1", "captcha")
+	h.m.NeedsUser("g1", "channel_lost:c1")
+	h.m.SubscriptionLost("g1")
 	h.m.Tick()
-	if h.overall() != NeedsUser || h.m.Snapshot().Reasons[0].Reason != "captcha" {
-		t.Fatalf("overall=%s reasons=%+v", h.overall(), h.m.Snapshot().Reasons)
-	}
-	h.m.UserTriggerCleared("g1")
-	h.m.Frame("g1", h.now)
-	h.advance(5 * time.Second)
-	if h.overall() != NeedsUser {
-		t.Fatalf("cleared trigger without fresh READY must stay needs_user: %s", h.overall())
+	if h.overall() != NeedsUser || h.guild("g1") != NeedsUser || h.m.Snapshot().Reasons[0].Reason != "channel_lost:c1" {
+		t.Fatalf("overall=%s guild=%s reasons=%+v", h.overall(), h.guild("g1"), h.m.Snapshot().Reasons)
 	}
 	h.m.Ready("g1")
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 120; i++ {
 		h.m.Frame("g1", h.now)
 		h.advance(time.Second)
 	}
-	h.m.NeedsUser("g1", "captcha") // failed attempt: captcha is back
-	h.m.Tick()
-	h.m.UserTriggerCleared("g1")
-	h.m.Ready("g1")
-	for i := 0; i < 59; i++ {
-		h.m.Frame("g1", h.now)
-		h.advance(time.Second)
-	}
-	if h.overall() != NeedsUser {
-		t.Fatalf("hold restarted by re-trigger; overall=%s", h.overall())
-	}
-	h.m.Frame("g1", h.now)
-	h.advance(2 * time.Second)
-	if h.overall() != OK {
-		t.Fatalf("after 60s stable: %s", h.overall())
-	}
-}
-
-func TestNeedsUserClearedBeforeTickStillHolds(t *testing.T) {
-	h := newHarness(t, "g1")
-	h.up("g1")
-	h.m.NeedsUser("g1", "captcha")
-	h.m.UserTriggerCleared("g1")
-	h.m.Ready("g1")
-	h.m.Tick()
 	if h.overall() != NeedsUser || h.guild("g1") != NeedsUser {
-		t.Fatalf("trigger cleared before Tick was skipped: overall=%s guild=%s", h.overall(), h.guild("g1"))
-	}
-	for i := 0; i < 59; i++ {
-		h.m.Frame("g1", h.now)
-		h.advance(time.Second)
-	}
-	if h.overall() != NeedsUser {
-		t.Fatalf("60s hold not applied: %s", h.overall())
-	}
-	h.m.Frame("g1", h.now)
-	h.advance(2 * time.Second)
-	if h.overall() != OK {
-		t.Fatalf("after 60s stable: %s", h.overall())
+		t.Fatalf("needs_user cleared without a restart: overall=%s guild=%s", h.overall(), h.guild("g1"))
 	}
 }
 

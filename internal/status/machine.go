@@ -38,7 +38,6 @@ const (
 	reloadCooldown  = 30 * time.Second
 	degradedReload  = 2 * time.Second
 	degradedHold    = 30 * time.Second
-	needsUserHold   = 60 * time.Second
 	downAfter       = 2 * time.Minute
 )
 
@@ -50,12 +49,10 @@ type guild struct {
 	lastFrame  time.Time
 	lastACK    time.Time
 	degraded   string // reason, "" when not degraded
-	needsUser  string // reason, "" when clear
-	// pendingDegraded and pendingNeedsUser remember a trigger until a Tick
-	// reports it, so a trigger cleared before the next Tick still starts
-	// the hold.
-	pendingDegraded  string
-	pendingNeedsUser string
+	needsUser  string // reason, "" when not set; never cleared
+	// pendingDegraded remembers a trigger until a Tick reports it, so a
+	// trigger cleared before the next Tick still starts the hold.
+	pendingDegraded string
 
 	reported   GuildState
 	reason     string
@@ -166,13 +163,11 @@ func (m *Machine) degrade(id, reason string) {
 	})
 }
 
+// NeedsUser marks a condition only the user can fix, such as a watched
+// channel that is no longer visible. Nothing clears it: the guild stays
+// NeedsUser until the process restarts.
 func (m *Machine) NeedsUser(id, reason string) {
-	m.with(id, func(g *guild) { g.needsUser, g.pendingNeedsUser = reason, reason })
-}
-
-// UserTriggerCleared: the challenge is gone; a fresh READY is still required.
-func (m *Machine) UserTriggerCleared(id string) {
-	m.with(id, func(g *guild) { g.needsUser, g.ready = "", false })
+	m.with(id, func(g *guild) { g.needsUser = reason })
 }
 
 func (m *Machine) ChromeDown() { m.mu.Lock(); m.chromeDown = true; m.mu.Unlock() }
@@ -181,10 +176,10 @@ func (m *Machine) ChromeUp()   { m.mu.Lock(); m.chromeDown = false; m.mu.Unlock(
 // Tick re-evaluates states, emits a transition if the overall state changed,
 // and returns the guilds whose window should be reloaded now.
 //
-// Reported state is sticky for the two held states: once a guild is
-// Degraded or NeedsUser it stays so through the Connecting/Reconnecting
-// phases of its recovery, and only becomes OK after raw OK has held for
-// degradedHold / needsUserHold.
+// Reported Degraded is sticky: once a guild is Degraded it stays so through
+// the Connecting/Reconnecting phases of its recovery, and only becomes OK
+// after raw OK has held for degradedHold. NeedsUser outranks every other
+// state and is never cleared.
 //
 // Calls to Tick are serialized, so transitions are delivered in order. The
 // transition callback runs after the state lock is released, so it may call
@@ -216,19 +211,12 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 			g.reloadDue = now
 		}
 		if g.pendingDegraded != "" {
-			// NeedsUser outranks Degraded, so never downgrade a held NeedsUser.
-			if g.reported != NeedsUser {
-				g.reported, g.reason = Degraded, g.pendingDegraded
-				g.rawOKSince = time.Time{}
-			}
+			// A raw NeedsUser below overrides this.
+			g.reported, g.reason = Degraded, g.pendingDegraded
+			g.rawOKSince = time.Time{}
 			g.pendingDegraded = ""
 		}
-		if g.pendingNeedsUser != "" {
-			g.reported, g.reason = NeedsUser, g.pendingNeedsUser
-			g.pendingNeedsUser = ""
-			g.rawOKSince = time.Time{}
-		}
-		held := g.reported == Degraded || g.reported == NeedsUser
+		held := g.reported == Degraded
 		if raw != OKGuild {
 			if !(held && (raw == Reconnecting || raw == Connecting)) {
 				g.reported, g.reason = raw, reason
@@ -238,14 +226,7 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 			if g.rawOKSince.IsZero() {
 				g.rawOKSince = now
 			}
-			var hold time.Duration
-			switch g.reported {
-			case Degraded:
-				hold = degradedHold
-			case NeedsUser:
-				hold = needsUserHold
-			}
-			if now.Sub(g.rawOKSince) >= hold {
+			if !held || now.Sub(g.rawOKSince) >= degradedHold {
 				g.reported, g.reason = OKGuild, ""
 			}
 		}
