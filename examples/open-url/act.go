@@ -74,7 +74,7 @@ func parseActOptions(args []string) (actOptions, error) {
 		return o, errors.New("open-url: --max-age, --cooldown and --timeout must be positive")
 	}
 	if o.port < 1 || o.port > 65535 || o.port == 9223 {
-		return o, errors.New("open-url: --port must be in 1-65535 and separate from capture port 9223")
+		return o, errors.New("open-url: --port must be in 1-65535 and differ from the default capture port 9223")
 	}
 	if o.profile == "~" {
 		o.profile = home

@@ -111,14 +111,14 @@ func TestActRejectsCaptureProfileAndAlias(t *testing.T) {
 				}
 				for _, profile := range []string{capture, alias} {
 					if _, err := parseActOptions(append(validActArgs(), "--profile", profile)); err == nil {
-						t.Fatalf("capture profile %q accepted for action", profile)
+						t.Fatalf("capture profile %q accepted as the action profile", profile)
 					}
 				}
 			}
 			for _, root := range []string{"guildtap", "discord-watch"} {
 				capture := filepath.Join(home, ".local", "share", root, "chrome-profile")
 				if _, err := parseActOptions(append(validActArgs(), "--profile", capture)); err == nil {
-					t.Fatalf("capture profile %q accepted for action", capture)
+					t.Fatalf("capture profile %q accepted as the action profile", capture)
 				}
 			}
 		})
