@@ -20,21 +20,27 @@ import (
 	"github.com/alxmyth/guildtap/event"
 )
 
+// Schema is the only wire schema version this client accepts; any other is
+// an ErrProtocol.
 const Schema = event.Schema
 
-type Message = event.Message
-type Ref = event.Ref
-type Author = event.Author
-type Field = event.Field
-type Embed = event.Embed
-type Link = event.Link
-type Attachment = event.Attachment
-type Mentions = event.Mentions
-type Referenced = event.Referenced
-type Reason = event.Reason
-type Status = event.Status
-type Connection = event.Connection
-type Overflow = event.Overflow
+// The wire types are aliases of package event's, so a consumer needs to
+// import only this package.
+type (
+	Message    = event.Message
+	Ref        = event.Ref
+	Author     = event.Author
+	Field      = event.Field
+	Embed      = event.Embed
+	Link       = event.Link
+	Attachment = event.Attachment
+	Mentions   = event.Mentions
+	Referenced = event.Referenced
+	Reason     = event.Reason
+	Status     = event.Status
+	Connection = event.Connection
+	Overflow   = event.Overflow
+)
 
 // ErrSlowConsumer means the caller's channel had no room. Run stops rather
 // than silently losing an event or blocking capture behind application work.
@@ -58,16 +64,33 @@ type Event struct {
 	ReceivedAt time.Time
 }
 
+// Options configures New. Zero values select the defaults.
 type Options struct {
-	URL           string
-	Rules         []string
-	HTTPClient    *http.Client
+	// URL is the service's events endpoint, by default
+	// http://127.0.0.1:7777/events.
+	URL string
+	// Rules, when set, asks the service for only the messages that matched
+	// at least one of these configured rule names. The service rejects an
+	// unknown name, which stops Run with ErrProtocol.
+	Rules []string
+	// HTTPClient sends the requests, by default a zero http.Client. Leave
+	// its Timeout zero: it would end every long-lived stream.
+	HTTPClient *http.Client
+	// MaxEventBytes bounds one SSE frame, by default 1 MiB. A larger frame
+	// stops Run with ErrProtocol.
 	MaxEventBytes int
-	RetryMin      time.Duration
-	RetryMax      time.Duration
-	IdleTimeout   time.Duration
+	// RetryMin and RetryMax bound the reconnect delay, by default 250 ms
+	// and 5 s. Failed attempts double the delay up to RetryMax; the
+	// service's retry hint is clamped to the same range.
+	RetryMin time.Duration
+	RetryMax time.Duration
+	// IdleTimeout drops a connection that has received no bytes, heartbeats
+	// included, for this long, by default 45 s, and reconnects.
+	IdleTimeout time.Duration
 }
 
+// Client subscribes to the service's event stream. Each Run is an
+// independent subscription with its own resume cursor.
 type Client struct {
 	url           string
 	http          *http.Client
@@ -77,6 +100,7 @@ type Client struct {
 	idleTimeout   time.Duration
 }
 
+// New validates opts and fills in the defaults. It does not connect.
 func New(opts Options) (*Client, error) {
 	if opts.URL == "" {
 		opts.URL = "http://127.0.0.1:7777/events"
