@@ -80,8 +80,8 @@ func (w *spikeWindow) OnDispatch(d gateway.Dispatch) {
 }
 
 // dispatchEvidence builds the record and the printed line for one dispatch.
-// Only MESSAGE_CREATE and MESSAGE_UPDATE data is kept, in full, because
-// the message shape is needed.
+// Only MESSAGE_CREATE and MESSAGE_UPDATE data is kept, in full, because the
+// evidence must show the message shape.
 func dispatchEvidence(label string, d gateway.Dispatch) (rec map[string]any, line string) {
 	rec = map[string]any{"window": label, "event": "dispatch", "type": d.Type, "seq": d.Seq}
 	switch d.Type {
@@ -368,7 +368,7 @@ func runSpike(args []string) error {
 	port := fs.Int("port", 9223, "Chrome remote debugging port")
 	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
 	outPath := fs.String("out", "spike.jsonl", "JSONL evidence file (appended)")
-	tabs := fs.Bool("tabs", false, "open guilds as tabs of one window instead of separate windows")
+	tabs := fs.Bool("tabs", false, "open guilds as tabs of one window instead of separate windows, to compare the layouts")
 	var windows windowFlags
 	fs.Var(&windows, "window", "GUILD_ID/CHANNEL_ID to open in its own window (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -416,8 +416,8 @@ func runSpike(args []string) error {
 	}()
 
 	// A run marker lets a reader tell runs apart: which windows, which
-	// layout, which Chrome. browser enables only Network and Page, which
-	// are the only domains used.
+	// layout, which Chrome. The CDP domains need no field: browser always
+	// enables only Network and Page.
 	version, _ := c.Version(ctx)
 	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": *tabs,
 		"chrome": version, "profile": *profile, "domainsEnabled": []string{"Network", "Page"}})

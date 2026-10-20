@@ -40,7 +40,7 @@ func runRun(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(cfg.Log.EventsFile), 0o700); err != nil {
 		return err
 	}
-	// The log holds full message content: owner-only.
+	// The log holds full message content, so it is owner-only.
 	logFile, err := os.OpenFile(cfg.Log.EventsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err

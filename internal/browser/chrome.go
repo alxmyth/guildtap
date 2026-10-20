@@ -40,7 +40,7 @@ func DefaultChromePath() string {
 	}
 }
 
-// launchArgs is the3 flag set. Never add --enable-automation or
+// launchArgs is the capture Chrome's flag set. Never add --enable-automation or
 // --headless: both self-identify the browser as automated. No startup URL:
 // every window is created explicitly, so no stray blank window appears.
 func launchArgs(o Options) []string {

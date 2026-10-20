@@ -396,7 +396,7 @@ func (r *Runner) WebSocketClosed(w *browser.Window, id string) {
 
 func (r *Runner) Navigated(w *browser.Window, pageURL string) {
 	r.log.Info("navigated", "guild", w.Label, "url", redactURL(pageURL))
-	// Later: map /login and verification URLs to machine.NeedsUser.
+	// Login and verification pages are only logged; health is unchanged.
 }
 
 // RequestSent never logs the URL: its query string may carry a token.
@@ -406,9 +406,8 @@ func (r *Runner) RequestSent(w *browser.Window, reqURL string) {
 		return
 	}
 	if host := u.Hostname(); host == "hcaptcha.com" || strings.HasSuffix(host, ".hcaptcha.com") {
+		// Only logged; health is unchanged.
 		r.log.Warn("hcaptcha request observed", "guild", w.Label)
-		// Later: machine.NeedsUser(w.Label, "captcha"), with BringToFront
-		// queued to runChrome, since Sink methods must not call Chrome.
 	}
 }
 

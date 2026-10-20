@@ -72,10 +72,6 @@ application concerns and are not measured here.
 A run on a developer machine that was busy with other work. These are
 observations, not an isolated performance acceptance test.
 
-This recorded run predates the Guildtap rename, so its raw output retains the
-former `discord-watch/internal/runner` package path. The reproduction command
-above uses the current checkout and module name.
-
 ```sh
 go test ./internal/runner -run '^$' -bench '^BenchmarkDispatchToConsumer$' -benchmem -benchtime=1s -count=1
 ```
