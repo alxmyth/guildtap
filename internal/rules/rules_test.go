@@ -32,13 +32,13 @@ func compile(t *testing.T, rs ...config.Rule) *Set {
 func TestMatchText(t *testing.T) {
 	cases := map[string]bool{
 		`(?i)build change`: true,  // contentText
-		`<@&555>`:             true,  // raw content
-		`Example Title`:   true,  // embed title
-		`\$12\.34`:            true,  // embed field value
-		`Alert Bot`:          true,  // footer
-		`Open site`:             true,  // component label
-		`https://x`:           false, // component/embed/attachment URLs are not match text; consumers use links[]
-		`nothing here`:        false,
+		`<@&555>`:          true,  // raw content
+		`Example Title`:    true,  // embed title
+		`\$12\.34`:         true,  // embed field value
+		`Alert Bot`:        true,  // footer
+		`Open site`:        true,  // component label
+		`https://x`:        false, // component/embed/attachment URLs are not match text; consumers use links[]
+		`nothing here`:     false,
 	}
 	for pattern, want := range cases {
 		s := compile(t, config.Rule{Name: "r", Pattern: pattern})
