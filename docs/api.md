@@ -1,6 +1,5 @@
 # Subscription API
 
-
 The API listens on `api.listen` (default `127.0.0.1:7777`, loopback only).
 Every request must carry a `Host` header of `127.0.0.1`, `localhost` or `[::1]`, bare or with the listen port; anything else gets `403 forbidden host` (a DNS-rebinding guard).
 No CORS headers are sent.
@@ -11,7 +10,7 @@ Host validation and absent CORS headers are browser-facing guards,
 not access control for local clients. Keep the listener local and treat stream
 exports and health snapshots as potentially private data.
 
-### `GET /events`
+## `GET /events`
 
 An SSE stream of captured message-creation events from the configured channels,
 plus status changes. It does not provide message edits or historical fetching.
@@ -75,9 +74,9 @@ Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it i
 | `matchedRules` | Names of the config rules that matched |
 | `schema` | `1`; fields are only ever added, and a breaking change bumps it |
 
-**Status events** (`type: "status"`): `{schema, id, at, state, previous, reasons: [{guildId, reason}], since}`, sent on every change of the overall state.
+**Status events** (`type: "status"`): `{schema, type, id, at, state, previous, reasons: [{guildId, reason}], since}`, sent on every change of the overall state; `since` equals `at`.
 
-### `GET /health`
+## `GET /health`
 
 JSON, `200` when `state` is `ok` and `503` otherwise, with the same body either way:
 
@@ -98,7 +97,7 @@ coverage of each channel.
 Every start, including a launchd restart, answers 503 until every guild has connected: `starting` until the first one does, `degraded` while only some have.
 `curl -s` exits 0 on a 503, so a script that needs the difference should use `curl -sf` or `curl -s -o /dev/null -w '%{http_code}\n'`.
 
-### States
+## States
 
 Overall `state`:
 
@@ -112,12 +111,23 @@ Overall `state`:
 
 Per guild, `state` is one of `connecting`, `ok`, `reconnecting`, `degraded` or `needs_user`.
 
-### Consumer contract
+`needs_user` does not clear on its own: it lasts until Guildtap restarts.
+Fix the cause, then restart the service (`launchctl kickstart -k gui/$(id -u)/com.guildtap` under the launch agent).
+Its guild reasons are:
+
+| Reason | Meaning |
+|---|---|
+| `channel_lost:<channelId>` | A watched channel was deleted |
+| `guild_lost` | The account left or was removed from a watched guild |
+| `unsupported_gateway` | Discord's gateway uses an encoding or compression Guildtap cannot decode; reloading will not help |
+
+## Consumer contract
 
 - Dedup on `messageId`: replays and reconnects can repeat events.
 - Check `createdAt` against your own staleness threshold before acting.
 - Treat the watcher as `down` when `/health` cannot be reached.
 
+## Go packages
 
 The public Go packages are `github.com/alxmyth/guildtap/event` (schema) and
 `github.com/alxmyth/guildtap/client` (subscription transport). See the

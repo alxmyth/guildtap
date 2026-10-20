@@ -10,15 +10,17 @@ Discord → capture → normalization and optional tags → SSE → your applica
 
 The service publishes message content, structured embeds/buttons/attachments,
 extracted links, source identity, timestamps, and connection/health information.
-It does not select website destinations or execute consumer callbacks. Browser
+It does not pick which links to act on or execute consumer callbacks. Browser
 opening is a separately built [example consumer](examples/open-url/).
 
 The current capture implementation observes Discord in a dedicated Chrome
 profile. That ingestion browser is separate from any browser a consumer opens.
 The SDK itself has no Chrome, Discord-client, YAML, or third-party dependencies.
 
-Use this software at your own risk. Discord may restrict or revoke access
-to its services at its discretion, including as a result of using it.
+Guildtap reads Discord through a user account logged in to that browser, not
+through a bot account. Use Guildtap at your own risk. Discord may restrict or
+revoke access to its services at its discretion, including as a result of using
+this software.
 
 ## Start the service
 
@@ -43,8 +45,19 @@ Log in using the dedicated capture profile:
 
 Quit that dedicated Chrome instance or stop the login helper with Ctrl-C before
 starting capture; closing only a window may leave its profile/debug port held.
-If you customize the capture profile or executable in YAML, pass matching
-`--profile` and `--chrome` arguments to `login`.
+If you customize the capture profile, executable or debug port in YAML, pass
+matching `--profile`, `--chrome` and `--port` (default 9223) arguments to `login`.
+
+To check capture on its own, `./bin/guildtap spike --window GUILD_ID/CHANNEL_ID`
+opens that channel in the capture profile and appends what it sees on the
+gateway to `spike.jsonl`. Repeat `--window` for more channels; it takes the same
+`--profile`, `--chrome` and `--port` flags as `login`.
+
+Unlike `run`, `spike` does not filter messages by the watched-channel config.
+It retains full observed message-create/update payloads and prints author names
+and message excerpts. Its output can include other channels delivered by that
+gateway session. The evidence file does not rotate; keep it and captured
+terminal output private.
 
 Validate configuration without launching Chrome or opening a listener, then run:
 
@@ -75,14 +88,23 @@ The public packages have two responsibilities:
   heartbeat/idle detection, replay and gap notifications. It never runs your
   application handlers on the stream reader.
 
-Run the complete metadata-only consumer example:
+Add them to a Go module with:
+
+```sh
+go get github.com/alxmyth/guildtap@latest
+```
+
+Import `github.com/alxmyth/guildtap/client` and, if you need the schema on its
+own, `github.com/alxmyth/guildtap/event`; `client.Message` and the other payload
+types are aliases of the `event` types. Run the complete metadata-only consumer
+example:
 
 ```sh
 go run ./examples/subscribe --endpoint http://127.0.0.1:7777/events
 ```
 
-It demonstrates the subscription lifecycle without browser actions or website
-logic. For any other language, use the same [HTTP/SSE contract](docs/api.md).
+It demonstrates the subscription lifecycle without browser actions or other
+side effects. For any other language, use the same [HTTP/SSE contract](docs/api.md).
 The service publishes every captured message in its watched channels; rules add
 optional tags. `GET /events?rules=a,b` filters messages by those tags while
 continuing to deliver status events.
@@ -131,12 +153,12 @@ than proof of production p99 behavior.
 
 ## Optional browser demonstration
 
-The watcher binary contains no `act` command. Build or run the standalone
-[open-url example](examples/open-url/) separately. It subscribes through the same
-public client as any consumer, defaults to dry run, and requires `--execute` for
-navigation. Its URL restrictions, freshness limit and duplicate policy are
-example application decisions, not restrictions on Discord messages or links
-published by this service.
+The [open-url example](examples/open-url/) is a standalone program, built and
+run separately from the service. It subscribes through the same public client as
+any consumer, defaults to dry run, and requires `--execute` for navigation. Its
+URL restrictions, freshness limit and duplicate policy are example application
+decisions, not restrictions on Discord messages or links published by this
+service.
 
 ## Run in the background on macOS
 
@@ -172,12 +194,7 @@ background observation. Setup choices do not replace channel/recovery testing.
 |---|---|
 | `~/.local/share/guildtap/chrome-profile/` | Authenticated Discord capture profile |
 | `~/.local/share/guildtap/events.jsonl` | Full published-event audit log, mode `0600` |
-| `~/.local/share/guildtap/logs/` | Background agent stdout/stderr |
-
-Fresh installs use the `guildtap` state directory. When the legacy
-`~/.local/share/discord-watch` directory exists, defaults consistently reuse it,
-even if a new `guildtap` directory also exists. Existing explicit configuration
-paths are preserved; authenticated profiles are never moved automatically.
+| `~/.local/share/guildtap/logs/` | Background agent log `guildtap.log`; launchd's `stdout.log` and `stderr.log` get only startup errors, the error the agent exits with, and panics |
 
 The profile contains authenticated session data. Event streams and full audit
 logs contain message content, account/server/channel identifiers and URLs,
@@ -185,37 +202,35 @@ including query parameters. Health responses and diagnostic logs also identify
 sources. The API has no authentication: local programs can read it. The debug
 port is also accessible to local processes. See the [API access boundary](docs/api.md).
 
-Current audit and agent
-logs are not automatically rotated.
+`events.jsonl` and the agent's `guildtap.log` each rotate before a write would
+cross 64 MiB, replacing their previous `.1` copy. Normal rotation keeps each
+pair near 128 MiB; an oversized record or rotation failure can exceed that
+target. Failed rotation preserves records by continuing to append. launchd
+does not rotate `stdout.log` or `stderr.log`. `guildtap run --log-file PATH`
+gives a foreground run the same rotating log; without it, run logs to stderr.
 
-Keep profiles, private configs, captured messages and their rotated
+The repository ignores local configuration, JSONL files, build output and the
+private `samples/` directory. These rules do not cover every custom runtime
+path, rotated file or exported archive, and do not remove files from Git
+history. Keep profiles, private configs, captured messages and their rotated
 copies out of public uploads. Use synthetic IDs, names, timestamps and
 `example.com` URLs in shared fixtures and reports; replacing only message text
 can leave identifying metadata or private URL parameters behind.
 
-Consumers using the Go SDK can keep the existing `client.Message` and nested
-aliases; the authoritative schema now lives in public `event`. The wire remains
-schema 1. The canonical Go module path is `github.com/alxmyth/guildtap`.
-Repository creation and release publication are separate steps; until it is
-published, an external application can use this checkout with a local replacement:
+## Upgrading from discord-watch
 
-```sh
-go mod edit -require=github.com/alxmyth/guildtap@v0.0.0
-go mod edit -replace=github.com/alxmyth/guildtap=/absolute/path/to/guildtap
-```
+Guildtap was previously named discord-watch.
 
-Import `github.com/alxmyth/guildtap/client` and
-`github.com/alxmyth/guildtap/event`.
-
-Older configurations may contain an ineffective notification block:
-
-```yaml
-alerts:
-  ntfyUrl: ""
-  repeatInterval: 15m
-```
-
-Remove the entire `alerts` block before using `check-config` with this version.
-Those settings never sent notifications and are no longer accepted. Notifications
-belong in consumers subscribing to message or health events. Existing scripts
-using `discord-watch act` should use the separate open-url example instead.
+- When `~/.local/share/discord-watch` exists, the default paths above stay
+  there, even if `~/.local/share/guildtap` also exists, and so does the open-url
+  example's action profile. Explicit paths in your configuration are kept, and
+  an authenticated profile is never moved automatically.
+- The default configuration file is now `guildtap.yaml`; rename
+  `discord-watch.yaml` or pass `--config`.
+- Delete any `alerts` block (`ntfyUrl`, `repeatInterval`) from the
+  configuration: it never sent notifications and is now rejected. Send
+  notifications from a consumer of message or health events instead.
+- The `act` command is gone; use the [open-url example](examples/open-url/).
+- The launch agent is now `com.guildtap`. Unload the old one with
+  `launchctl bootout gui/$(id -u)/com.discord-watch`, delete
+  `~/Library/LaunchAgents/com.discord-watch.plist`, then run `install-agent`.

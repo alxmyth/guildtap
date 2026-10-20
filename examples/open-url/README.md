@@ -24,27 +24,27 @@ watcher configuration and you want to filter the subscription. Run
 
 To enable navigation, restart the same command with `--execute`. For a separate
 binary, build with `go build -o ./bin/open-url ./examples/open-url` and invoke
-`./bin/open-url` with the same flags. The service's former `act` subcommand has
-been removed; these are the replacement commands.
+`./bin/open-url` with the same flags.
 
 Execution starts a separate Chrome profile at
 `~/.local/share/guildtap/action-profile`, debug port `9224`, and prepares an
-idle window before connecting to the event stream. The first approved alert
+idle window before connecting to the event stream. `--port` cannot be 9223, the
+capture profile's default debug port; if your capture configuration uses
+another port, keep the two apart yourself. The first approved alert
 navigates that warm window; later actions for the same URL focus it without
 reloading. A different destination requires a separate process. The capture
 profile and its Discord windows are kept separate. This example profile does
-not inherit website logins from ordinary Chrome. Existing installations with
-`~/.local/share/discord-watch` retain that state root by default; the guard rejects
-capture profiles under both names, including aliases. Closing the example closes
-only the Chrome instance it launched.
+not inherit website logins from ordinary Chrome. A `--profile` that resolves to
+a default capture profile location is refused. Closing the example closes only
+the Chrome instance it launched.
 
 Only live messages from the configured guild, channel, and author whose `links`
 contain the approved URL are eligible. The destination is chosen by the operator,
 not by a message sender. It must be HTTPS without credentials, an explicit port,
 query parameters, or fragment. Ordinary browser redirects after navigation still
-apply. Query-bearing website links are preserved by the Discord service and SDK;
-this example's URL restriction is application policy. Adapting it to a website
-requires reviewing that website's URL semantics and destination authorization.
+apply. Query-bearing links are preserved by the Discord service and SDK; this
+example's URL restriction is application policy. Adapting it to another site
+requires reviewing that site's URL semantics and destination authorization.
 
 Defaults are a 10-second maximum message age, one-minute destination cooldown,
 three-second action timeout, and 16 pending actions. `--max-age`, `--cooldown`,

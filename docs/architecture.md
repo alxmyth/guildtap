@@ -40,14 +40,14 @@ part of this interface. Applications in any language can use HTTP/SSE directly.
 
 Normalization retains the original message content and structured embeds,
 components and attachments, and extracts HTTP(S) links without deciding which
-link an application should follow. A page link, image and form link can
+link an application should follow. A page link, an image and a sign-up link can
 all occur in the same message. Consumers retain that context when making their
 own decisions. Extracted free-text links trim trailing punctuation; original
 content and structured URL fields remain available.
 
-In particular, query-bearing product embed URLs are retained by the subscription
+In particular, query-bearing embed URLs are retained by the subscription
 contract. The open-url example's refusal to navigate query-bearing URLs is local
-demo policy. URL canonicalization, source/offer constraints and automatic
+demo policy. URL canonicalization, site-specific constraints and automatic
 navigation do not belong in capture or the SDK.
 
 Rule tags are generic server-side subscription aids. The service publishes
