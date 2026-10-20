@@ -13,8 +13,9 @@ const logMaxBytes = 64 << 20
 
 // rotatingLog is an owner-only log file that, before a write would take it
 // past maxBytes, moves itself to path+".1", replacing the previous copy, and
-// starts afresh. launchd never rotates the files it sends output to, and the
-// events log grows with every message, so run bounds its own logs.
+// starts afresh; Write says when it cannot. launchd never rotates the files
+// it sends output to, and the events log grows with every message, so run
+// bounds its own logs.
 type rotatingLog struct {
 	path     string
 	maxBytes int64
@@ -22,7 +23,8 @@ type rotatingLog struct {
 	mu   sync.Mutex
 	f    *os.File
 	size int64
-	// retryAt, after a failed rotation, is the size at which to try again.
+	// retryAt, after a failed rotation, is the size a write must pass before
+	// rotation is tried again.
 	retryAt int64
 	closed  bool
 }
@@ -82,10 +84,22 @@ func (l *rotatingLog) Write(p []byte) (int, error) {
 }
 
 // rotate renames the open file to path+".1" and opens a fresh path; on failure
-// the current file stays open. A missing path, renamed by a rotation whose
-// reopen failed or removed by hand, needs only the reopen.
+// the current file stays open.
 func (l *rotatingLog) rotate() error {
-	if err := os.Rename(l.path, l.path+".1"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	cur, err := l.f.Stat()
+	if err != nil {
+		return err
+	}
+	// Rename path only while it is the file being written. After a rotation
+	// whose reopen failed, that file is already path+".1", and path is
+	// missing or a stray the failed open created; renaming a stray would
+	// replace the copy still being written. A path removed or replaced by
+	// hand likewise needs only the reopen.
+	if onDisk, err := os.Stat(l.path); err == nil && os.SameFile(onDisk, cur) {
+		if err := os.Rename(l.path, l.path+".1"); err != nil {
+			return err
+		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	old := l.f

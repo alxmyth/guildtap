@@ -144,6 +144,29 @@ func TestRotatingLogRecreatesRemovedLog(t *testing.T) {
 	assertMode(t, path, 0o600)
 }
 
+// After a rotation's rename, a failed reopen leaves the file being written at
+// path+".1" and path missing or a stray empty file. The retry must reopen
+// path without renaming it over that copy.
+func TestRotatingLogKeepsCopyAfterFailedReopen(t *testing.T) {
+	for _, stray := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stray=%v", stray), func(t *testing.T) {
+			l, path := openTestLog(t, 4)
+			writeLog(t, l, "aaaa")
+			if err := os.Rename(path, path+".1"); err != nil {
+				t.Fatal(err)
+			}
+			if stray {
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeLog(t, l, "bb")
+			assertContent(t, path+".1", "aaaa")
+			assertContent(t, path, "bb")
+		})
+	}
+}
+
 func TestRotatingLogWriteAfterClose(t *testing.T) {
 	l, path := openTestLog(t, 4)
 	if err := l.Close(); err != nil {
