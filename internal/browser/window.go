@@ -41,7 +41,11 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 	}
 	err := c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": newWindow}, &created)
 	if err != nil && !newWindow && ctx.Err() == nil {
-		err = c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": true}, &created)
+		if retryErr := c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": true}, &created); retryErr != nil {
+			err = fmt.Errorf("%w (as a tab: %v)", retryErr, err)
+		} else {
+			err = nil
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("browser: create target: %w", err)
