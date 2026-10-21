@@ -74,10 +74,11 @@ currently handles message creation, not edits or a historical message API.
 Source continuity and comprehensive channel coverage remain validation work.
 
 Capture opens one Discord tab per configured guild, all in one window, and
-parks each on the first channel in that watch entry. Other configured channels are published when their
-dispatches arrive, but coverage depends on Discord's web-client subscriptions.
-Adding a channel to the configuration does not itself prove delivery. Gateway
-health and observed-message history are separate from channel coverage.
+parks each on the first channel in that watch entry. Other configured channels
+are published when their dispatches arrive, but coverage depends on Discord's
+web-client subscriptions. Adding a channel to the configuration does not itself
+prove delivery. Gateway health and observed-message history are separate from
+channel coverage.
 
 ## Performance scope
 
