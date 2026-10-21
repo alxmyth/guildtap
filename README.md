@@ -324,3 +324,7 @@ Guildtap was previously named discord-watch.
 - The launch agent is now `com.guildtap`. Unload the old one with
   `launchctl bootout gui/$(id -u)/com.discord-watch`, delete
   `~/Library/LaunchAgents/com.discord-watch.plist`, then run `install-agent`.
+
+## License
+
+[MIT](LICENSE)
