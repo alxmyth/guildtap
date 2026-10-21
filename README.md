@@ -32,9 +32,9 @@ one way to act on a message.
 
 ## How it works
 
-Guildtap starts Chrome with a profile of its own, opens a Discord window for
-each watched server (guild), and reads that window's gateway traffic over the
-Chrome DevTools Protocol. It decodes new messages from the watched channels,
+Guildtap starts Chrome with a profile of its own, opens a Discord tab for each
+watched server (guild) in one window, and reads each tab's gateway traffic over
+the Chrome DevTools Protocol. It decodes new messages from the watched channels,
 normalizes them into a versioned JSON schema, tags them with the rules they
 match, and publishes them on a loopback-only HTTP listener. A short in-memory
 replay buffer lets a client that reconnects catch up.
@@ -237,7 +237,10 @@ then `bootout` and `bootstrap` the agent to pick up changed arguments.
 | Inspect | `launchctl print gui/$(id -u)/com.guildtap` |
 
 For reliable capture, keep the Mac awake and turn off Memory Saver in the
-capture profile. Setup choices do not replace channel and recovery testing.
+capture profile: it unloads background tabs, and every watched server but the
+visible one is a background tab. Guildtap reopens a tab that is closed or
+unloaded, but misses messages until the new tab connects. Setup choices do not
+replace channel and recovery testing.
 
 ## Local state and privacy
 

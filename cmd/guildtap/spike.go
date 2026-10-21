@@ -368,9 +368,9 @@ func runSpike(args []string) error {
 	port := fs.Int("port", 9223, "Chrome remote debugging port")
 	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
 	outPath := fs.String("out", "spike.jsonl", "JSONL evidence file (appended)")
-	tabs := fs.Bool("tabs", false, "open guilds as tabs of one window instead of separate windows, to compare the layouts")
+	separate := fs.Bool("separate-windows", false, "open each guild in a window of its own instead of as tabs of one window, to compare the layouts")
 	var windows windowFlags
-	fs.Var(&windows, "window", "GUILD_ID/CHANNEL_ID to open in its own window (repeatable)")
+	fs.Var(&windows, "window", "GUILD_ID/CHANNEL_ID to open and observe (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -419,9 +419,9 @@ func runSpike(args []string) error {
 	// layout, which Chrome. The CDP domains need no field: browser always
 	// enables only Network and Page.
 	version, _ := c.Version(ctx)
-	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": *tabs,
+	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": !*separate,
 		"chrome": version, "profile": *profile, "domainsEnabled": []string{"Network", "Page"}})
-	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", version, *tabs, windows)
+	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", version, !*separate, windows)
 
 	var all []*spikeWindow
 	for i, spec := range windows {
@@ -438,9 +438,9 @@ func runSpike(args []string) error {
 		sw.session = gateway.NewSession(sw)
 		// Open at about:blank and register before navigating, so the first
 		// gateway socket's creation is observed.
-		open := c.OpenWindow
-		if *tabs && i > 0 {
-			open = c.OpenTab
+		open := c.OpenTab
+		if *separate {
+			open = c.OpenWindow
 		}
 		w, err := open(ctx, guild, "about:blank")
 		if err != nil {

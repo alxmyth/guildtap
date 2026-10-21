@@ -238,7 +238,7 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 		case <-runDone:
 			return fmt.Errorf("cdp connection ended: %w", runErr)
 		case id := <-r.lost:
-			r.log.Warn("window lost (discarded, crashed or closed); reopening", "guild", id)
+			r.log.Warn("tab lost (discarded, crashed or closed); reopening", "guild", id)
 			pending = append(pending, id)
 		case <-ticker.C:
 			// Tick consumes every reload it returns, so it runs here, where
@@ -268,12 +268,13 @@ func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]strin
 	return pending[1:], nil
 }
 
-// openGuildWindow opens a window at about:blank and registers it, so the
+// openGuildWindow opens a tab at about:blank and registers it, so the
 // first gateway socket's creation is observed, then navigates to the
-// guild's parked channel.
+// guild's parked channel. The guilds share one window, as tabs, unless the
+// user drags them apart.
 func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g *guildRun) error {
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
-	win, err := chrome.OpenWindow(cctx, g.guildID, "about:blank")
+	win, err := chrome.OpenTab(cctx, g.guildID, "about:blank")
 	cancel()
 	if err != nil {
 		return err
@@ -286,7 +287,7 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 	if err := chrome.Navigate(cctx, win, g.channelURL()); err != nil {
 		return err
 	}
-	r.log.Info("window opened", "guild", g.guildID, "url", g.channelURL())
+	r.log.Info("tab opened", "guild", g.guildID, "url", g.channelURL())
 	return nil
 }
 

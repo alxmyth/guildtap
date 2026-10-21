@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Window is one Chrome page (its own window, or a tab in spike --tabs mode)
-// attached as a flat CDP session.
+// Window is one Chrome page, a tab or a window of its own, attached as a
+// flat CDP session.
 type Window struct {
 	TargetID  string
 	SessionID string
@@ -27,8 +27,10 @@ func (c *Chrome) OpenWindow(ctx context.Context, label, url string) (*Window, er
 	return c.open(ctx, label, url, true)
 }
 
-// OpenTab is OpenWindow in the current window; used by the spike to compare
-// tab and window layouts.
+// OpenTab is OpenWindow as a tab of Chrome's last active window, the
+// newest tab becoming the visible one. Chrome refuses a tab while it has no
+// window (at launch, under --no-startup-window, and once the user has
+// closed them all), so a refused tab is opened as a new window instead.
 func (c *Chrome) OpenTab(ctx context.Context, label, url string) (*Window, error) {
 	return c.open(ctx, label, url, false)
 }
@@ -37,7 +39,11 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 	var created struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": newWindow}, &created); err != nil {
+	err := c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": newWindow}, &created)
+	if err != nil && !newWindow && ctx.Err() == nil {
+		err = c.client.Call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": true}, &created)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("browser: create target: %w", err)
 	}
 	// closeTarget is best effort: a window that could not be set up would

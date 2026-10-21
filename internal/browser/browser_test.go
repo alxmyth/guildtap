@@ -281,6 +281,10 @@ func methods(calls []call) []string {
 	return m
 }
 
+// noWindow, as cdpHandler's failMethod, refuses tabs as Chrome does while
+// it has no window open.
+const noWindow = "no window"
+
 // cdpHandler serves /json/version and a CDP WebSocket that records every
 // command and answers failMethod with a protocol error. It never touches
 // testing.T: tests assert on the recorder from their own goroutine.
@@ -306,7 +310,7 @@ func cdpHandler(rec *recorder, failMethod string) http.Handler {
 				return
 			}
 			rec.add(call{req.Method, req.SessionID, req.Params})
-			if req.Method == failMethod {
+			if req.Method == failMethod || failMethod == noWindow && req.Method == "Target.createTarget" && req.Params["newWindow"] == false {
 				c.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID,
 					"error": map[string]any{"code": -32000, "message": "injected failure"}})
 				continue
@@ -376,6 +380,38 @@ func TestOpenWindowCommandSequence(t *testing.T) {
 	}
 	if calls[3].sessionID != "s1" {
 		t.Errorf("Page.enable session = %q", calls[3].sessionID)
+	}
+}
+
+// TestOpenTabFallsBackToWindow checks that a tab opens in the current
+// window, and as a new window when Chrome has none.
+func TestOpenTabFallsBackToWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name, fail string
+		want       []any
+	}{
+		{"window open", "", []any{false}},
+		{"no window", noWindow, []any{false, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, rec := fakeChrome(t, tc.fail)
+			c := &Chrome{client: client, windows: map[string]*Window{}}
+			if _, err := c.OpenTab(context.Background(), "g1", "about:blank"); err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			for _, call := range rec.snapshot() {
+				if call.method == "Target.createTarget" {
+					got = append(got, call.params["newWindow"])
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("createTarget newWindow = %v, want %v", got, tc.want)
+			}
+			if len(c.windows) != 1 {
+				t.Errorf("registered windows = %v, want one", c.windows)
+			}
+		})
 	}
 }
 
