@@ -140,8 +140,11 @@ func (s *Stream) run(comp Compression) {
 	for {
 		var p Payload
 		if err := dec.Decode(&p); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
-				return
+			if errors.Is(err, io.EOF) {
+				// The compressed stream finished on its own. Only Close may end
+				// a stream quietly: otherwise the pipe reader would stay open
+				// with nobody reading it, and the next Push would block forever.
+				err = io.ErrUnexpectedEOF
 			}
 			s.fail(fmt.Errorf("gateway: decode %s stream: %w", comp, err))
 			return

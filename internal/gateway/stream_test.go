@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -218,6 +219,45 @@ func TestStreamReportsDecodeError(t *testing.T) {
 	}
 	if err := s.Push(garbage); err == nil {
 		t.Fatal("push after error should fail")
+	}
+}
+
+func TestStreamFinishedByPeerFailsLaterPush(t *testing.T) {
+	var buf bytes.Buffer
+	w := zlib.NewWriter(&buf)
+	if _, err := w.Write([]byte(samplePayloads[3])); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStream(CompressionZlib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Push(buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if p := <-s.Payloads(); p.Op != OpHeartbeatACK {
+		t.Fatalf("op = %d, want 11", p.Op)
+	}
+	if _, ok := <-s.Payloads(); ok {
+		t.Fatal("Payloads must close when the compressed stream ends")
+	}
+	if !errors.Is(s.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("Err = %v, want io.ErrUnexpectedEOF", s.Err())
+	}
+	next := zlibMessages(t, samplePayloads[3:])[0]
+	pushed := make(chan error, 1)
+	go func() { pushed <- s.Push(next) }()
+	select {
+	case err := <-pushed:
+		if err == nil {
+			t.Fatal("Push after the stream ended must fail")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Push blocked after the stream ended")
 	}
 }
 
