@@ -310,8 +310,8 @@ func TestUnsupportedSocketKeepsTheURLOut(t *testing.T) {
 	if len(recs) != 2 {
 		t.Fatalf("got %d records, want 2", len(recs))
 	}
-	if b := encode(t, recs[0]); strings.Contains(b, secret) || recs[0]["error"] != errSocketURL.Error() {
-		t.Errorf("parse error record = %s, want error %q and no URL", b, errSocketURL)
+	if b := encode(t, recs[0]); strings.Contains(b, secret) || recs[0]["error"] != gateway.ErrSocketURL.Error() {
+		t.Errorf("parse error record = %s, want error %q and no URL", b, gateway.ErrSocketURL)
 	}
 	// Errors that name the unsupported encoding are kept: they say what to fix.
 	if recs[1]["error"] != encErr.Error() {

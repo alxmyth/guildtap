@@ -181,19 +181,12 @@ func (w *spikeWindow) OnDecodeError(id string, err error) {
 	w.out.write(map[string]any{"window": w.label, "event": "decode_error", "requestId": id, "error": err.Error()})
 }
 
-// OnUnsupportedSocket records why a socket cannot be decoded. A socket URL
-// that does not parse arrives as a *url.Error, which quotes the whole URL,
-// query string included, so only the fact that it did not parse is kept. The
-// other errors name only the unsupported encoding or compression.
+// OnUnsupportedSocket records why a socket cannot be decoded. The gateway's
+// errors never quote the socket URL.
 func (w *spikeWindow) OnUnsupportedSocket(id string, err error) {
-	if _, ok := errors.AsType[*url.Error](err); ok {
-		err = errSocketURL
-	}
 	fmt.Printf("[%s] !! unsupported gateway socket %s: %v\n", w.label, id, err)
 	w.out.write(map[string]any{"window": w.label, "event": "unsupported_socket", "requestId": id, "error": err.Error()})
 }
-
-var errSocketURL = errors.New("socket URL does not parse")
 
 // spikeSink fans browser events out to the right window's session.
 type spikeSink struct {

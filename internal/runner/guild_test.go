@@ -215,9 +215,8 @@ func TestGuildDeleteAndUnsupportedSocketNeedUser(t *testing.T) {
 	}
 }
 
-// A socket URL that does not parse comes back from the gateway package as a
-// *url.Error quoting the whole URL, token included. Nothing from the URL may
-// reach the log, while an unsupported encoding is still named there.
+// Nothing from a socket URL that does not parse may reach the log, while an
+// unsupported encoding is still named there.
 func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
 	r, logs := capturedRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
@@ -233,7 +232,7 @@ func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
 			t.Fatalf("log contains %q from the socket URL:\n%s", part, out)
 		}
 	}
-	if !strings.Contains(out, errSocketURL.Error()) {
+	if !strings.Contains(out, gateway.ErrSocketURL.Error()) {
 		t.Fatalf("log does not report the unparsable socket URL:\n%s", out)
 	}
 

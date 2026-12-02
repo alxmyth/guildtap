@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// The parse error must not carry any part of the URL, which can hold a token.
+func TestParseSocketURLErrorOmitsURL(t *testing.T) {
+	_, err := ParseSocketURL("wss://gateway.discord.gg/%zz?encoding=json&token=SECRET-TOKEN")
+	if err == nil {
+		t.Fatal("malformed URL parsed")
+	}
+	for _, part := range []string{"SECRET-TOKEN", "%zz", "gateway.discord.gg"} {
+		if strings.Contains(err.Error(), part) {
+			t.Fatalf("err = %q, contains %q from the URL", err, part)
+		}
+	}
+}
+
 func TestParseSocketURL(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -21,6 +34,7 @@ func TestParseSocketURL(t *testing.T) {
 		{"other host", "wss://example.com/ws", "", ErrNotGateway, ""},
 		{"etf", "wss://gateway.discord.gg/?encoding=etf&v=9&compress=zlib-stream", "", nil, `unsupported encoding "etf"`},
 		{"no compress", "wss://gateway.discord.gg/?encoding=json&v=9", "", nil, `unsupported compression ""`},
+		{"unparsable", "wss://gateway.discord.gg/%zz?token=SECRET", "", ErrSocketURL, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
