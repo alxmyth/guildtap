@@ -211,6 +211,7 @@ func TestNavigationEvidenceDropsQueryAndFragment(t *testing.T) {
 		{"https://discord.com/verify#token=SECRET-FRAGMENT?x=SECRET", "https://discord.com/verify"},
 		{"https://discord.com/channels/1000/2000", "https://discord.com/channels/1000/2000"},
 		{"about:blank", "about:blank"},
+		{"https://SECRET-USER:SECRET-PASS@discord.com/login", "https://discord.com/login"},
 	}
 	for _, tt := range tests {
 		rec, line := navigationEvidence("1000", tt.url)

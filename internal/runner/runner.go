@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -396,7 +395,7 @@ func (r *Runner) WebSocketClosed(w *browser.Window, id string) {
 }
 
 func (r *Runner) Navigated(w *browser.Window, pageURL string) {
-	r.log.Info("navigated", "guild", w.Label, "url", redactURL(pageURL))
+	r.log.Info("navigated", "guild", w.Label, "url", browser.RedactURL(pageURL))
 	// Login and verification pages are only logged; health is unchanged.
 }
 
@@ -406,7 +405,7 @@ func (r *Runner) RequestSent(w *browser.Window, reqURL string) {
 	if err != nil {
 		return
 	}
-	if host := u.Hostname(); host == "hcaptcha.com" || strings.HasSuffix(host, ".hcaptcha.com") {
+	if browser.IsHCaptchaHost(u.Hostname()) {
 		// Only logged; health is unchanged.
 		r.log.Warn("hcaptcha request observed", "guild", w.Label)
 	}
@@ -448,16 +447,6 @@ func (r *Runner) queueReopen(id string) {
 	default:
 		r.log.Error("lost-window queue full; window will not be reopened until relaunch", "guild", id)
 	}
-}
-
-// redactURL drops the userinfo, query and fragment, which may carry tokens.
-func redactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
 }
 
 // relaunchWait returns the wait before relaunching Chrome after a session

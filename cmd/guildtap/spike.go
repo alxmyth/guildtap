@@ -310,14 +310,9 @@ func (s *spikeSink) Navigated(w *browser.Window, pageURL string) {
 }
 
 // navigationEvidence builds the record and the printed line for a main-frame
-// navigation. The query string and fragment are dropped, as hcaptchaEvidence
-// drops them: Discord's verify, password-reset and OAuth flows put tokens
-// there. The scheme is kept, so about:blank and Chrome's error pages stay
-// recognisable.
+// navigation, with the URL redacted by browser.RedactURL.
 func navigationEvidence(label, pageURL string) (rec map[string]any, line string) {
-	if i := strings.IndexAny(pageURL, "?#"); i >= 0 {
-		pageURL = pageURL[:i]
-	}
+	pageURL = browser.RedactURL(pageURL)
 	rec = map[string]any{"window": label, "event": "navigated", "url": pageURL}
 	return rec, fmt.Sprintf("[%s] navigated: %s", label, pageURL)
 }
@@ -337,7 +332,7 @@ func hcaptchaEvidence(label, rawURL string) (rec map[string]any, line string, ok
 	if err != nil {
 		return nil, "", false
 	}
-	if h := u.Hostname(); h != "hcaptcha.com" && !strings.HasSuffix(h, ".hcaptcha.com") {
+	if !browser.IsHCaptchaHost(u.Hostname()) {
 		return nil, "", false
 	}
 	rec = map[string]any{"window": label, "event": "hcaptcha_request", "host": u.Host, "path": u.Path}

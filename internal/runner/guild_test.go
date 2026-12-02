@@ -294,19 +294,6 @@ func TestHCaptchaWarningMatchesHost(t *testing.T) {
 	}
 }
 
-func TestRedactURL(t *testing.T) {
-	for _, tt := range []struct{ raw, want string }{
-		{"https://LEAK-USER:LEAK-PASS@discord.com/login?token=LEAK-QUERY#LEAK-FRAGMENT", "https://discord.com/login"},
-		{"https://discord.com/channels/111/222?", "https://discord.com/channels/111/222"},
-		{"about:blank", "about:blank"},
-		{"https://discord.com/%zz?token=LEAK-QUERY", ""}, // does not parse
-	} {
-		if got := redactURL(tt.raw); got != tt.want {
-			t.Errorf("redactURL(%q) = %q, want %q", tt.raw, got, tt.want)
-		}
-	}
-}
-
 func TestDecodeErrorDegradesGuild(t *testing.T) {
 	r, g, _ := testRunner(t)
 	g.OnDispatch(dispatch("READY", `{"guilds":[]}`))
