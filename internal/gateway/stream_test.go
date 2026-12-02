@@ -65,10 +65,7 @@ func zstdMessages(t *testing.T, payloads []string) [][]byte {
 // payload of message i must be readable before message i+1 is pushed.
 func assertEachMessageDecodesBeforeNext(t *testing.T, comp Compression, payloads []string, msgs [][]byte) {
 	t.Helper()
-	s, err := NewStream(comp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(comp)
 	defer s.Close()
 	for i, m := range msgs {
 		if err := s.Push(m); err != nil {
@@ -111,10 +108,7 @@ func TestStreamZstdDeliversEachMessageBeforeNext(t *testing.T) {
 }
 
 func TestStreamCloseIsNotAnError(t *testing.T) {
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	if err := s.Push(zlibMessages(t, samplePayloads[:1])[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +123,7 @@ func TestStreamCloseIsNotAnError(t *testing.T) {
 }
 
 func TestStreamCloseWithUndrainedPayloads(t *testing.T) {
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	payloads := make([]string, 300)
 	for i := range payloads {
 		payloads[i] = samplePayloads[3]
@@ -178,10 +169,7 @@ func TestStreamCloseWithUndrainedPayloads(t *testing.T) {
 }
 
 func TestStreamDecodesDispatchFields(t *testing.T) {
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	defer s.Close()
 	msgs := zlibMessages(t, samplePayloads[:3])
 	for _, m := range msgs {
@@ -201,10 +189,7 @@ func TestStreamDecodesDispatchFields(t *testing.T) {
 }
 
 func TestStreamReportsDecodeError(t *testing.T) {
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	defer s.Close()
 	garbage := []byte("this is not zlib data at all, definitely not")
 	// The first push may or may not fail depending on how far the reader
@@ -231,10 +216,7 @@ func TestStreamFinishedByPeerFailsLaterPush(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	defer s.Close()
 	if err := s.Push(buf.Bytes()); err != nil {
 		t.Fatal(err)
@@ -264,10 +246,7 @@ func TestStreamFinishedByPeerFailsLaterPush(t *testing.T) {
 func TestStreamLargePayloadSpanningReads(t *testing.T) {
 	big := `{"op":0,"s":3,"t":"READY","d":{"blob":"` + string(bytes.Repeat([]byte("x"), 300_000)) + `"}}`
 	msgs := zlibMessages(t, []string{big, samplePayloads[3]})
-	s, err := NewStream(CompressionZlib)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStream(CompressionZlib)
 	defer s.Close()
 	for _, m := range msgs {
 		if err := s.Push(m); err != nil {
