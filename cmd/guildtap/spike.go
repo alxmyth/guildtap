@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -21,18 +22,39 @@ import (
 	"github.com/alxmyth/guildtap/internal/snowflake"
 )
 
-// windowFlags collects the repeatable --window GUILD_ID/CHANNEL_ID flag.
-type windowFlags []string
+// spikeCallTimeout bounds each call to Chrome, whose responses can stall
+// behind gateway events.
+const spikeCallTimeout = 10 * time.Second
 
-func (w *windowFlags) String() string { return strings.Join(*w, ",") }
+// windowTarget is a guild and the channel its window opens.
+type windowTarget struct{ guild, channel string }
+
+func (t windowTarget) String() string { return t.guild + "/" + t.channel }
+
+// windowFlags collects the repeatable --window GUILD_ID/CHANNEL_ID flag.
+type windowFlags []windowTarget
+
+func (w *windowFlags) String() string { return strings.Join(w.specs(), ",") }
+
+// specs returns the targets as they are written on the command line.
+func (w *windowFlags) specs() []string {
+	var specs []string
+	for _, t := range *w {
+		specs = append(specs, t.String())
+	}
+	return specs
+}
 
 // Set rejects a malformed value while flags are parsed, before Chrome starts.
+// Both IDs go into a URL, so only snowflakes are accepted.
 func (w *windowFlags) Set(v string) error {
-	guild, channel, ok := strings.Cut(v, "/")
-	if !ok || guild == "" || channel == "" {
-		return errors.New("want GUILD_ID/CHANNEL_ID")
+	guild, channel, _ := strings.Cut(v, "/")
+	for _, id := range []string{guild, channel} {
+		if _, err := snowflake.Time(id); err != nil {
+			return errors.New("want GUILD_ID/CHANNEL_ID")
+		}
 	}
-	*w = append(*w, v)
+	*w = append(*w, windowTarget{guild, channel})
 	return nil
 }
 
@@ -55,17 +77,36 @@ type jsonlWriter struct {
 	f  *os.File
 }
 
+// openEvidence opens the evidence file at path for appending. It may hold
+// message content, so it is owner-only; O_CREATE keeps an existing file's
+// mode, hence the Chmod.
+func openEvidence(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// write appends rec, with the time added, as one line.
 func (j *jsonlWriter) write(rec map[string]any) {
+	rec = maps.Clone(rec)
 	rec["ts"] = time.Now().UTC().Format(time.RFC3339Nano)
 	b, err := json.Marshal(rec)
 	if err != nil {
+		// The error may quote the record, which is not for the terminal.
+		fmt.Fprintf(os.Stderr, "spike: a %v record cannot be encoded and is missing from the evidence\n", rec["event"])
 		return
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if _, err := j.f.Write(append(b, '\n')); err != nil {
-		// Otherwise a full disk would go unnoticed until the analysis. The
-		// error names the file, never the record.
+		// Otherwise a full disk would go unnoticed until someone reads the
+		// evidence. The error names the file, never the record.
 		fmt.Fprintln(os.Stderr, "spike: write evidence:", err)
 	}
 }
@@ -81,7 +122,9 @@ func (w *spikeWindow) OnDispatch(d gateway.Dispatch) {
 
 // dispatchEvidence builds the record and the printed line for one dispatch.
 // Only MESSAGE_CREATE and MESSAGE_UPDATE data is kept, in full, because the
-// evidence must show the message shape.
+// evidence must show the message shape. Its author and content are printed
+// quoted: anyone in the guild wrote them, and raw control characters could
+// drive the terminal or forge lines.
 func dispatchEvidence(label string, d gateway.Dispatch) (rec map[string]any, line string) {
 	rec = map[string]any{"window": label, "event": "dispatch", "type": d.Type, "seq": d.Seq}
 	switch d.Type {
@@ -109,7 +152,7 @@ func dispatchEvidence(label string, d gateway.Dispatch) (rec map[string]any, lin
 		}
 		rec["data"] = json.RawMessage(d.Data)
 		rec["latencyMs"] = latency
-		return rec, fmt.Sprintf("[%s] %s guild=%s channel=%s author=%s latency=%dms embeds=%d components=%d attachments=%d\n    %s",
+		return rec, fmt.Sprintf("[%s] %s guild=%s channel=%s author=%q latency=%dms embeds=%d components=%d attachments=%d\n    %q",
 			label, d.Type, m.GuildID, m.ChannelID, m.Author.Username, latency,
 			len(m.Embeds), len(m.Components), len(m.Attachments), truncate(m.Content, 120))
 	case "PASSIVE_UPDATE_V1", "PASSIVE_UPDATE_V2":
@@ -188,11 +231,20 @@ func (w *spikeWindow) OnUnsupportedSocket(id string, err error) {
 	w.out.write(map[string]any{"window": w.label, "event": "unsupported_socket", "requestId": id, "error": err.Error()})
 }
 
+var _ browser.Sink = (*spikeSink)(nil)
+
 // spikeSink fans browser events out to the right window's session.
 type spikeSink struct {
 	mu      sync.Mutex
 	windows map[string]*spikeWindow // by session ID
 	out     *jsonlWriter
+}
+
+// register routes w's events to sw.
+func (s *spikeSink) register(w *browser.Window, sw *spikeWindow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.windows[w.SessionID] = sw
 }
 
 func (s *spikeSink) get(w *browser.Window) *spikeWindow {
@@ -244,7 +296,7 @@ func sentFrameEvidence(label string, opcode int, payload []byte) (rec map[string
 	op := *head.Op
 	rec = map[string]any{"window": label, "event": "frame_sent", "op": op}
 	switch op {
-	case 1: // heartbeat: recorded as throttling evidence, not printed
+	case 1: // heartbeat: recorded to show timer throttling as late heartbeats, not printed
 	case 2:
 		line = fmt.Sprintf("[%s] sent IDENTIFY (op 2)", label)
 	case 6:
@@ -336,7 +388,8 @@ func hcaptchaEvidence(label, rawURL string) (rec map[string]any, line string, ok
 		return nil, "", false
 	}
 	rec = map[string]any{"window": label, "event": "hcaptcha_request", "host": u.Host, "path": u.Path}
-	return rec, fmt.Sprintf("[%s] !! hCaptcha request: %s%s", label, u.Host, u.Path), true
+	// Escaped, so the path cannot carry control characters to the terminal.
+	return rec, fmt.Sprintf("[%s] !! hCaptcha request: %s%s", label, u.Host, u.EscapedPath()), true
 }
 
 // truncate shortens s to at most n bytes without splitting a UTF-8 sequence.
@@ -350,6 +403,10 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// runSpike diagnoses capture without the rest of the service: it opens the
+// given windows, prints what their gateway sockets do, and appends it as
+// evidence to a JSONL file. The evidence shows whether messages arrive, how
+// late, and whether a window loses its subscription or is throttled.
 func runSpike(args []string) error {
 	fs := flag.NewFlagSet("spike", flag.ContinueOnError)
 	browserOptions := browserFlags(fs)
@@ -367,14 +424,14 @@ func runSpike(args []string) error {
 	if len(windows) == 0 {
 		return errors.New("at least one --window GUILD_ID/CHANNEL_ID is required")
 	}
-	f, err := os.OpenFile(*outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := openEvidence(*outPath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	out := &jsonlWriter{f: f}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	c, err := browser.Launch(ctx, opts)
@@ -383,12 +440,24 @@ func runSpike(args []string) error {
 	}
 	sink := &spikeSink{windows: map[string]*spikeWindow{}, out: out}
 	runDone := make(chan struct{})
+	var runErr error // written before runDone closes
 	go func() {
 		defer close(runDone)
-		if err := c.Run(ctx, sink); err != nil && ctx.Err() == nil {
-			fmt.Fprintln(os.Stderr, "browser event loop ended:", err)
-		}
+		runErr = c.Run(ctx, sink)
 	}()
+	// ended says why the event loop stopped: a shutdown, an exit of Chrome,
+	// whose socket can drop a moment before the process is reaped, or
+	// neither, when no more events would come from a Chrome that stays up.
+	ended := func() error {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-c.Exited():
+		case <-time.After(2 * time.Second):
+			return fmt.Errorf("browser event loop ended: %w", runErr)
+		}
+		return fmt.Errorf("chrome exited: %s", c.ExitStatus())
+	}
 	// Runs before the file is closed: stop routing events, end every session
 	// so no handler outlives the file, then quit Chrome. Quitting Chrome
 	// while Run still routes would end it with a spurious error.
@@ -399,26 +468,27 @@ func runSpike(args []string) error {
 		c.Close()
 	}()
 
-	// A run marker lets a reader tell runs apart: which windows, which
-	// layout, which Chrome. The CDP domains need no field: browser always
-	// enables only Network and Page.
-	version, _ := c.Version(ctx)
-	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": !*separate,
-		"chrome": version, "profile": opts.ProfileDir, "domainsEnabled": []string{"Network", "Page"}})
-	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", version, !*separate, windows)
+	// The file is appended to, so a marker tells its runs apart: which
+	// windows, which layout, which Chrome.
+	cctx, cancel := context.WithTimeout(ctx, spikeCallTimeout)
+	chromeVersion, _ := c.Version(cctx)
+	cancel()
+	out.write(map[string]any{"event": "run_started", "windows": windows.specs(), "tabs": !*separate, "chrome": chromeVersion})
+	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", chromeVersion, !*separate, windows.specs())
 
 	var all []*spikeWindow
-	for i, spec := range windows {
+	for i, target := range windows {
 		if i > 0 {
-			fmt.Println("waiting 6s before the next window (one IDENTIFY per 5s)")
+			fmt.Printf("waiting %s before the next window (one IDENTIFY per 5s)\n", gateway.IdentifySpacing)
 			select {
-			case <-time.After(6 * time.Second):
+			case <-time.After(gateway.IdentifySpacing):
 			case <-ctx.Done():
 				return nil
+			case <-runDone:
+				return ended()
 			}
 		}
-		guild, _, _ := strings.Cut(spec, "/")
-		sw := &spikeWindow{label: guild, out: out, types: map[string]int{}}
+		sw := &spikeWindow{label: target.guild, out: out, types: map[string]int{}}
 		sw.session = gateway.NewSession(sw)
 		// Open at about:blank and register before navigating, so the first
 		// gateway socket's creation is observed.
@@ -426,14 +496,23 @@ func runSpike(args []string) error {
 		if *separate {
 			open = c.OpenWindow
 		}
-		w, err := open(ctx, guild, "about:blank")
+		cctx, cancel := context.WithTimeout(ctx, spikeCallTimeout)
+		w, err := open(cctx, target.guild, "about:blank")
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		sink.mu.Lock()
-		sink.windows[w.SessionID] = sw
-		sink.mu.Unlock()
-		if err := c.Navigate(ctx, w, "https://discord.com/channels/"+spec); err != nil {
+		sink.register(w, sw)
+		cctx, cancel = context.WithTimeout(ctx, spikeCallTimeout)
+		err = c.Navigate(cctx, w, "https://discord.com/channels/"+target.String())
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		all = append(all, sw)
@@ -447,6 +526,8 @@ func runSpike(args []string) error {
 			return nil
 		case <-c.Exited():
 			return fmt.Errorf("chrome exited: %s", c.ExitStatus())
+		case <-runDone:
+			return ended()
 		case <-ticker.C:
 			// A lost window drops out at the first summary after it is
 			// marked, rather than reporting zero frames until the spike
