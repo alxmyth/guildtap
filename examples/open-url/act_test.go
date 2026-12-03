@@ -63,6 +63,7 @@ func TestActRejectsMissingBindingAndUnsafeOptions(t *testing.T) {
 		{"--queue", "0"}, {"--queue", "257"},
 		{"--max-age", "0s"}, {"--timeout", "-1s"}, {"--cooldown", "0s"},
 		{"--profile", ""}, {"unexpected"},
+		{"--rules", " , "}, {"--rules", " "}, {"--rules", ","},
 	} {
 		t.Run(strings.Join(flags, " "), func(t *testing.T) {
 			if _, err := parseActOptions(append(validActArgs(), flags...)); err == nil {
@@ -83,65 +84,31 @@ func TestActExpandsTildeProfile(t *testing.T) {
 			t.Errorf("--profile %s: profile=%q, err=%v; want %q", in, o.profile, err, want)
 		}
 	}
-	for _, root := range []string{"guildtap", "discord-watch"} {
-		capture := "~/.local/share/" + root + "/chrome-profile"
-		if _, err := parseActOptions(append(validActArgs(), "--profile", capture)); err == nil {
-			t.Errorf("capture profile %q accepted as the action profile", capture)
-		}
-	}
-}
-
-func TestActKeepsLegacyProfileDefault(t *testing.T) {
-	for _, roots := range [][]string{{"discord-watch"}, {"discord-watch", "guildtap"}} {
-		t.Run(strings.Join(roots, "+"), func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			for _, root := range roots {
-				if err := os.MkdirAll(filepath.Join(home, ".local", "share", root), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			o, err := parseActOptions(validActArgs())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := filepath.Join(home, ".local", "share", "discord-watch", "action-profile"); o.profile != want {
-				t.Fatalf("action profile=%q, want legacy path %q", o.profile, want)
-			}
-		})
+	if _, err := parseActOptions(append(validActArgs(), "--profile", "~/.local/share/guildtap/chrome-profile")); err == nil {
+		t.Error("capture profile accepted as the action profile")
 	}
 }
 
 func TestActRejectsCaptureProfileAndAlias(t *testing.T) {
-	// Check each root alone, and both together: selection of a default never
-	// permits the action browser to use the other capture profile.
-	for _, roots := range [][]string{{"guildtap"}, {"discord-watch"}, {"guildtap", "discord-watch"}} {
-		t.Run(strings.Join(roots, "+"), func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			for _, root := range roots {
-				capture := filepath.Join(home, ".local", "share", root, "chrome-profile")
-				if err := os.MkdirAll(capture, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				alias := filepath.Join(home, root+"-alias")
-				if err := os.Symlink(capture, alias); err != nil {
-					t.Fatal(err)
-				}
-				for _, profile := range []string{capture, alias} {
-					if _, err := parseActOptions(append(validActArgs(), "--profile", profile)); err == nil {
-						t.Fatalf("capture profile %q accepted as the action profile", profile)
-					}
-				}
-			}
-			for _, root := range []string{"guildtap", "discord-watch"} {
-				capture := filepath.Join(home, ".local", "share", root, "chrome-profile")
-				if _, err := parseActOptions(append(validActArgs(), "--profile", capture)); err == nil {
-					t.Fatalf("capture profile %q accepted as the action profile", capture)
-				}
-			}
-		})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	capture := filepath.Join(home, ".local", "share", "guildtap", "chrome-profile")
+	reject := func(profile string) {
+		t.Helper()
+		if _, err := parseActOptions(append(validActArgs(), "--profile", profile)); err == nil {
+			t.Errorf("capture profile %q accepted as the action profile", profile)
+		}
 	}
+	reject(capture) // before it exists
+	if err := os.MkdirAll(capture, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(capture, alias); err != nil {
+		t.Fatal(err)
+	}
+	reject(capture)
+	reject(alias)
 }
 
 func TestActorEndpointAndRules(t *testing.T) {

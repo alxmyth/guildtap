@@ -151,6 +151,78 @@ func TestDegradedReloadWithoutReadyKeepsRecovering(t *testing.T) {
 	}
 }
 
+func TestSocketLossDuringDegradedHoldCountsTowardDown(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.SubscriptionLost("g1")
+	if r := h.advance(3 * time.Second); len(r) != 1 {
+		t.Fatalf("degraded reload: %v", r)
+	}
+	h.up("g1") // the reload recovered it; the hold is still running
+	h.m.SocketClosed("g1")
+	if h.advance(10 * time.Second); h.guild("g1") != Degraded {
+		t.Fatalf("guild = %s, want the hold to cover a short reconnect", h.guild("g1"))
+	}
+	if r := h.advance(90 * time.Second); len(r) != 1 || h.guild("g1") != Reconnecting {
+		t.Fatalf("reloads=%v guild=%s, want one reload and reconnecting", r, h.guild("g1"))
+	}
+	if reasons := h.m.Snapshot().Reasons; len(reasons) != 1 || reasons[0].Reason == "subscription lost" {
+		t.Fatalf("stale reason: %+v", reasons)
+	}
+	if h.advance(2 * time.Minute); h.overall() != Down {
+		t.Fatalf("overall = %s, want down", h.overall())
+	}
+}
+
+func TestReloadDoesNotMoveLastFrame(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	want := h.now
+	if r := h.advance(10 * time.Minute); len(r) < 2 {
+		t.Fatalf("reloads = %v", r)
+	}
+	h.m.Ready("g1")
+	if got := h.m.Snapshot().Guilds["g1"].LastFrame; !got.Equal(want) {
+		t.Fatalf("LastFrame = %s, want the last real frame at %s", got, want)
+	}
+}
+
+func TestTimesAreUTC(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.now = h.now.In(time.FixedZone("test", -8*60*60))
+	h.up("g1")
+	h.m.HeartbeatACK("g1", h.now)
+	s := h.m.Snapshot()
+	for name, at := range map[string]time.Time{
+		"since": s.Since, "lastFrame": s.Guilds["g1"].LastFrame, "lastHeartbeatAck": s.Guilds["g1"].LastHeartbeatACK,
+		"transition at": h.trans[0].At, "transition since": h.trans[0].Since,
+	} {
+		if at.Location() != time.UTC {
+			t.Errorf("%s = %s, want UTC", name, at)
+		}
+	}
+}
+
+// Without the monotonic reading, a wall clock change would move every timeout.
+func TestStoredTimesKeepMonotonicReading(t *testing.T) {
+	m := New([]string{"g1"}, time.Now, nil)
+	m.SocketOpened("g1")
+	m.Ready("g1")
+	m.HeartbeatACK("g1", time.Now())
+	m.Tick()
+	g := m.guilds["g1"]
+	m.SubscriptionLost("g1")
+	reloadDue := g.reloadDue
+	for name, at := range map[string]time.Time{
+		"since": m.since, "lastFrame": g.lastFrame, "lastACK": g.lastACK,
+		"livenessSince": g.livenessSince, "rawOKSince": g.rawOKSince, "reloadDue": reloadDue,
+	} {
+		if at == at.Round(0) { // Round(0) only strips the monotonic reading
+			t.Errorf("%s = %s has no monotonic reading", name, at)
+		}
+	}
+}
+
 func TestNeedsUserBeforeFirstReady(t *testing.T) {
 	h := newHarness(t, "g1", "g2")
 	h.m.Tick()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/alxmyth/guildtap/internal/browser"
@@ -55,7 +56,9 @@ func runLogin(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Both signals must reach Close: Chrome would otherwise stay up, logged
+	// in, with its debug port open.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	c, err := browser.Launch(ctx, opts)
@@ -88,6 +91,9 @@ func runLogin(args []string) error {
 		c.Close()
 	}()
 	if _, err := c.OpenWindow(ctx, "login", "https://discord.com/login"); err != nil {
+		if ctx.Err() != nil {
+			return nil // stopped while the window was opening
+		}
 		return err
 	}
 	fmt.Println("Log in to Discord in the Chrome window, then close Chrome or press Ctrl-C.")

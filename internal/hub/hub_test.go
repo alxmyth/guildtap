@@ -16,13 +16,9 @@ func (c *fakeClock) now() time.Time { return c.t }
 
 func newHub(t *testing.T, clock *fakeClock, log *bytes.Buffer) *Hub {
 	t.Helper()
-	var w *bytes.Buffer
-	if log != nil {
-		w = log
-	}
 	opts := Options{BufferSize: 8, MaxAge: 60 * time.Second, QueueSize: 32, Now: clock.now}
-	if w != nil {
-		opts.EventsLog = w
+	if log != nil {
+		opts.EventsLog = log
 	}
 	return New(opts)
 }
@@ -125,6 +121,27 @@ func TestReplayGapCases(t *testing.T) {
 	if !info.Gap {
 		t.Errorf("unparseable id must set gap: %+v", info)
 	}
+	_, info = h.Subscribe(h.BootID()+"-999", Filter{})
+	if info.Replayed != 0 || !info.Gap {
+		t.Errorf("id that was never issued must set gap: %+v", info)
+	}
+}
+
+func TestSubscribeCursor(t *testing.T) {
+	h := newHub(t, &fakeClock{t: time.Unix(1_700_000_000, 0)}, nil)
+	_, info := h.Subscribe("", Filter{})
+	if want := h.BootID() + "-0"; info.Cursor != want {
+		t.Fatalf("cursor before any event = %q, want %q", info.Cursor, want)
+	}
+	// A message published while the subscriber is away is replayed from it.
+	h.PublishMessage(msg("missed"))
+	sub, info := h.Subscribe(info.Cursor, Filter{})
+	if info.Replayed != 1 || info.Gap || info.Cursor != h.BootID()+"-1" {
+		t.Fatalf("resumed info = %+v", info)
+	}
+	if it := drain(sub); len(it) != 1 || it[0].Event.MessageID != "missed" {
+		t.Fatalf("replayed = %+v", it)
+	}
 }
 
 func TestFilterAppliesToLiveAndReplay(t *testing.T) {
@@ -161,9 +178,6 @@ func TestSlowSubscriberIsEvicted(t *testing.T) {
 		h.PublishMessage(msg(strings.Repeat("m", i+1)))
 		drain(fast) // a healthy consumer keeps up
 	}
-	if !slow.Overflowed() {
-		t.Fatal("slow subscriber not overflowed")
-	}
 	// The slow channel holds its 32 queued items and is then closed.
 	n := 0
 	for {
@@ -198,8 +212,8 @@ func TestReplayCapBelowQueueSize(t *testing.T) {
 		h.PublishMessage(msg(strings.Repeat("z", i+1)))
 	}
 	sub, info := h.Subscribe(h.BootID()+"-0", Filter{})
-	if info.Replayed != 16 || !info.Gap || sub.Overflowed() {
-		t.Fatalf("info = %+v overflowed=%v", info, sub.Overflowed())
+	if info.Replayed != 16 || !info.Gap || h.SubscriberCount() != 1 {
+		t.Fatalf("info = %+v subscribers=%d", info, h.SubscriberCount())
 	}
 	items := drain(sub)
 	if len(items) != 16 || items[15].Seq != 60 {

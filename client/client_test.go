@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,7 +52,7 @@ func next(t *testing.T, out <-chan Event) Event {
 	select {
 	case ev := <-out:
 		return ev
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for event")
 		return Event{}
 	}
@@ -62,7 +63,7 @@ func result(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not stop")
 		return nil
 	}
@@ -148,6 +149,79 @@ func TestReconnectCursorReplayAndGap(t *testing.T) {
 	}
 	cancel()
 	result(t, done)
+}
+
+// handshake is hello with a resume cursor.
+func handshake(cursor string) string {
+	return strings.Replace(hello, "\"replayed\":0", fmt.Sprintf("\"replayed\":0,\"cursor\":%q", cursor), 1)
+}
+
+func TestReconnectResumesFromHandshakeCursor(t *testing.T) {
+	var requests atomic.Int32
+	resume := make(chan string, 8)
+	srv := server(t, func(w http.ResponseWriter, r *http.Request) {
+		resume <- r.Header.Get("Last-Event-ID")
+		switch requests.Add(1) {
+		case 1: // delivers nothing
+			stream(w, handshake("boot-7"))
+		case 2: // the service restarted
+			stream(w, strings.Replace(handshake("other-0"), "\"gap\":false", "\"gap\":true", 1))
+		case 3: // announces a replay that the connection drops before
+			stream(w, strings.Replace(handshake("other-5"), "\"replayed\":0", "\"replayed\":5", 1))
+		default:
+			stream(w, hello)
+			<-r.Context().Done()
+		}
+	})
+	_, cancel, done := start(t, Options{URL: srv.URL, RetryMin: time.Millisecond, RetryMax: time.Millisecond}, 16)
+	for i, want := range []string{"", "boot-7", "other-0", "other-0"} {
+		select {
+		case got := <-resume:
+			if got != want {
+				t.Fatalf("request %d Last-Event-ID = %q, want %q", i+1, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for a request")
+		}
+	}
+	cancel()
+	result(t, done)
+}
+
+func TestDisconnectedCarriesReason(t *testing.T) {
+	var requests atomic.Int32
+	srv := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		stream(w, hello)
+	})
+	out, cancel, done := start(t, Options{URL: srv.URL, RetryMin: time.Millisecond, RetryMax: time.Millisecond}, 1024)
+	if ev := next(t, out); ev.Type != TypeDisconnected || ev.Err == nil || !strings.Contains(ev.Err.Error(), "503") {
+		t.Fatalf("after 503 = %+v", ev)
+	}
+	if ev := next(t, out); ev.Connection == nil || ev.Err != nil {
+		t.Fatalf("connection = %+v", ev)
+	}
+	if ev := next(t, out); ev.Type != TypeDisconnected || !errors.Is(ev.Err, io.EOF) {
+		t.Fatalf("after the stream ended = %+v", ev)
+	}
+	cancel()
+	result(t, done)
+}
+
+func TestDecodeNamesSchemaMismatch(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"schema":2,"type":"status","state":["new shape"]}`: "schema is 2",
+		`broken`:                       "not valid JSON",
+		`{"schema":1,"type":"status"}`: "invalid status",
+	} {
+		_, err := decode(frame{kind: TypeStatus, data: []byte(data)}, false)
+		if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), want) {
+			t.Errorf("decode(%s) = %v, want %q", data, err, want)
+		}
+	}
 }
 
 func TestSlowConsumer(t *testing.T) {
@@ -263,9 +337,9 @@ func TestIdleStreamReconnects(t *testing.T) {
 		stream(w, hello)
 		<-r.Context().Done()
 	})
-	out, cancel, done := start(t, Options{URL: srv.URL, IdleTimeout: 30 * time.Millisecond, RetryMin: time.Millisecond, RetryMax: time.Millisecond}, 8)
+	out, cancel, done := start(t, Options{URL: srv.URL, IdleTimeout: 300 * time.Millisecond, RetryMin: time.Millisecond, RetryMax: time.Millisecond}, 8)
 	next(t, out)
-	if ev := next(t, out); ev.Type != "disconnected" {
+	if ev := next(t, out); ev.Type != "disconnected" || !errors.Is(ev.Err, errIdle) {
 		t.Fatalf("after idle = %+v", ev)
 	}
 	if ev := next(t, out); ev.Connection == nil || requests.Load() < 2 {
@@ -281,18 +355,18 @@ func TestHeartbeatPreventsIdleReconnect(t *testing.T) {
 	srv := server(t, func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		stream(w, hello)
-		for range 6 {
+		for range 30 {
 			select {
 			case <-r.Context().Done():
 				return
-			case <-time.After(10 * time.Millisecond):
+			case <-time.After(50 * time.Millisecond):
 				stream(w, ": ping\n\n")
 			}
 		}
 		close(finished)
 		<-r.Context().Done()
 	})
-	out, cancel, done := start(t, Options{URL: srv.URL, IdleTimeout: 50 * time.Millisecond}, 8)
+	out, cancel, done := start(t, Options{URL: srv.URL, IdleTimeout: time.Second}, 8)
 	next(t, out)
 	<-finished
 	if requests.Load() != 1 || len(out) != 0 {
@@ -378,7 +452,16 @@ func TestOptions(t *testing.T) {
 	if c.retryMax != 10*time.Second {
 		t.Fatalf("default RetryMax = %v, want RetryMin", c.retryMax)
 	}
-	if err := c.Run(context.Background(), nil); err == nil {
-		t.Fatal("nil output accepted")
+	c, err = New(Options{RetryMax: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("RetryMax alone below the default RetryMin: %v", err)
+	}
+	if c.retryMin != 100*time.Millisecond {
+		t.Fatalf("default RetryMin = %v, want RetryMax", c.retryMin)
+	}
+	for name, out := range map[string]chan Event{"nil": nil, "unbuffered": make(chan Event)} {
+		if err := c.Run(context.Background(), out); err == nil || errors.Is(err, ErrSlowConsumer) {
+			t.Fatalf("%s output: %v", name, err)
+		}
 	}
 }

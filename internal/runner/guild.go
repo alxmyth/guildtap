@@ -100,9 +100,6 @@ func (g *guildRun) message(d gateway.Dispatch) {
 		return
 	}
 	e.MatchedRules = g.r.rules.Match(&e)
-	if e.MatchedRules == nil {
-		e.MatchedRules = []string{} // consumers get [], never null
-	}
 	if !g.r.hub.PublishMessage(e) {
 		return // already published from another window
 	}
@@ -113,7 +110,9 @@ func (g *guildRun) message(d gateway.Dispatch) {
 		g.r.latencies = g.r.latencies[1:]
 	}
 	g.r.mu.Unlock()
-	g.r.log.Info("message", "guild", g.guildID, "channel", e.Channel.ID, "latencyMs", e.LatencyMs, "rules", e.MatchedRules)
+	// Every session sees every guild's messages, so the window that
+	// delivered this one may be another guild's.
+	g.r.log.Info("message", "guild", e.Guild.ID, "window", g.guildID, "channel", e.Channel.ID, "latencyMs", e.LatencyMs, "rules", e.MatchedRules)
 }
 
 func (g *guildRun) OnHeartbeatACK(at time.Time) { g.r.machine.HeartbeatACK(g.guildID, at) }

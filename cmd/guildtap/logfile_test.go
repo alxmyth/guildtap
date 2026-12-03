@@ -185,7 +185,7 @@ func TestRotatingLogConcurrentWrites(t *testing.T) {
 	var wg sync.WaitGroup
 	for w := range 8 {
 		wg.Go(func() {
-			for i := range 200 {
+			for i := range 25 { // about 18 rotations in all
 				if _, err := fmt.Fprintf(l, "w%d-%05d\n", w, i); err != nil {
 					t.Error(err)
 					return

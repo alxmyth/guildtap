@@ -30,7 +30,7 @@ func agentPlist(binary, configPath, logDir string) map[string]any {
 	}
 }
 
-func TestRenderPlist(t *testing.T) {
+func TestWritePlist(t *testing.T) {
 	for _, tc := range []struct{ name, binary, cfg, logDir string }{
 		{"plain paths", "/opt/guildtap", "/etc/guildtap.yaml", "/var/log/guildtap"},
 		// text/template does no escaping, so writePlist must.
@@ -150,7 +150,7 @@ func assertMode(t *testing.T, path string, want fs.FileMode) {
 const validConfig = "watch:\n  - guildId: \"1\"\n    channelIds: [\"2\"]\n"
 
 // installEnv points HOME at one temporary directory and moves into another
-// holding dw.yaml, so install-agent touches neither the real home nor the
+// holding guildtap.yaml, so install-agent touches neither the real home nor the
 // repository.
 func installEnv(t *testing.T, configYAML string) (home, dir string) {
 	t.Helper()
@@ -160,7 +160,7 @@ func installEnv(t *testing.T, configYAML string) (home, dir string) {
 	home, dir = t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Chdir(dir)
-	if err := os.WriteFile("dw.yaml", []byte(configYAML), 0o600); err != nil {
+	if err := os.WriteFile("guildtap.yaml", []byte(configYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return home, dir
@@ -168,7 +168,7 @@ func installEnv(t *testing.T, configYAML string) (home, dir string) {
 
 func TestInstallAgent(t *testing.T) {
 	home, dir := installEnv(t, validConfig)
-	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
+	if err := runInstallAgent([]string{"--config", "guildtap.yaml"}); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
@@ -177,7 +177,7 @@ func TestInstallAgent(t *testing.T) {
 	}
 	logDir := filepath.Join(home, ".local", "share", "guildtap", "logs")
 	assertPlist(t, filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist"),
-		agentPlist(binary, filepath.Join(dir, "dw.yaml"), logDir))
+		agentPlist(binary, filepath.Join(dir, "guildtap.yaml"), logDir))
 	// The files the plist names must already exist owner-only, so
 	// launchd never creates them with its own mode.
 	assertMode(t, logDir, 0o700)
@@ -187,7 +187,7 @@ func TestInstallAgent(t *testing.T) {
 
 func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	home, dir := installEnv(t, validConfig)
-	logDir := filepath.Join(home, ".local", "share", "discord-watch", "logs")
+	logDir := filepath.Join(home, ".local", "share", "guildtap", "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	if err := os.Chmod(stderrLog, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
+	if err := runInstallAgent([]string{"--config", "guildtap.yaml"}); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
@@ -207,13 +207,10 @@ func TestInstallAgentTightensExistingLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPlist(t, filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist"),
-		agentPlist(binary, filepath.Join(dir, "dw.yaml"), logDir))
+		agentPlist(binary, filepath.Join(dir, "guildtap.yaml"), logDir))
 	assertMode(t, stderrLog, 0o600)
 	if b, err := os.ReadFile(stderrLog); err != nil || string(b) != "earlier run\n" {
 		t.Errorf("stderr.log = %q (err %v), want its earlier contents kept", b, err)
-	}
-	if _, err := os.Lstat(filepath.Join(home, ".local", "share", "guildtap")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("legacy install created a new state root: %v", err)
 	}
 }
 
@@ -242,7 +239,7 @@ func TestInstallAgentRefusesConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, _ := installEnv(t, tc.yaml)
-			assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), tc.want)
+			assertInstallAgentError(t, runInstallAgent([]string{"--config", "guildtap.yaml"}), tc.want)
 			for _, name := range []string{"Library", ".local"} {
 				if _, err := os.Stat(filepath.Join(home, name)); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("%s exists after a refused install (stat err = %v)", name, err)
@@ -257,7 +254,7 @@ func TestInstallAgentAcceptsHomeAndBundlePaths(t *testing.T) {
 	home, _ := installEnv(t, validConfig+
 		"browser:\n  chromePath: \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"\n  profileDir: ~/chrome-profile\n"+
 		"log:\n  eventsFile: ~/events.jsonl\n")
-	if err := runInstallAgent([]string{"--config", "dw.yaml"}); err != nil {
+	if err := runInstallAgent([]string{"--config", "guildtap.yaml"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist")); err != nil {
@@ -288,7 +285,7 @@ func TestInstallAgentWriteErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), blocked)
+			assertInstallAgentError(t, runInstallAgent([]string{"--config", "guildtap.yaml"}), blocked)
 		})
 	}
 }
@@ -296,7 +293,7 @@ func TestInstallAgentWriteErrors(t *testing.T) {
 func TestInstallAgentNeedsHome(t *testing.T) {
 	_, dir := installEnv(t, validConfig)
 	t.Setenv("HOME", "")
-	assertInstallAgentError(t, runInstallAgent([]string{"--config", "dw.yaml"}), "HOME")
+	assertInstallAgentError(t, runInstallAgent([]string{"--config", "guildtap.yaml"}), "HOME")
 	for _, name := range []string{"Library", ".local"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("install-agent created %s under the working directory (stat err = %v)", name, err)

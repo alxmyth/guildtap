@@ -59,10 +59,11 @@ func toSet(ids []string) map[string]bool {
 // Known reports whether a rule name exists.
 func (s *Set) Known(name string) bool { return s.known[name] }
 
-// Match returns the names of all rules the event satisfies.
+// Match returns the names of all rules the event satisfies. With no match it
+// returns an empty, non-nil slice, which consumers see as [] and not null.
 func (s *Set) Match(e *event.Message) []string {
 	var (
-		out    []string
+		out    = []string{}
 		text   string
 		joined bool
 	)

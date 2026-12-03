@@ -88,7 +88,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 		}
 		if !ready.Load() {
 			close(refused)
-			return errors.New("source is not ready")
+			return action.ErrNotReady
 		}
 		if destination != "https://example.com/" {
 			return errors.New("unexpected destination")

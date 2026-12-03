@@ -14,7 +14,7 @@ watch:
     channelIds: ["222"]
 rules:
   - name: release-alerts
-    pattern: '(?i)build change'
+    pattern: '(?i)deploy finished'
 `
 
 func write(t *testing.T, body string) string {
@@ -50,46 +50,15 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadKeepsLegacyStateDefaults(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		both bool
-	}{{"legacy", false}, {"both roots", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			legacy := filepath.Join(home, ".local", "share", "discord-watch")
-			if err := os.MkdirAll(legacy, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if tc.both {
-				if err := os.MkdirAll(filepath.Join(home, ".local", "share", "guildtap"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cfg, err := Load(write(t, minimal))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
-				t.Fatalf("legacy defaults changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
-			}
-		})
-	}
-}
-
-func TestLoadPreservesExplicitLegacyPaths(t *testing.T) {
+func TestLoadExpandsExplicitPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// The legacy root is absent, so defaults would use guildtap. Explicit
-	// settings still keep their original locations and normal ~/ expansion.
-	legacy := filepath.Join(home, ".local", "share", "discord-watch")
-	cfg, err := Load(write(t, minimal+"browser: {profileDir: ~/.local/share/discord-watch/chrome-profile}\nlog: {eventsFile: ~/.local/share/discord-watch/events.jsonl}\n"))
+	cfg, err := Load(write(t, minimal+"browser: {profileDir: ~/state/profile}\nlog: {eventsFile: ~/state/events.jsonl}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
-		t.Fatalf("explicit paths changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
+	if cfg.Browser.ProfileDir != filepath.Join(home, "state", "profile") || cfg.Log.EventsFile != filepath.Join(home, "state", "events.jsonl") {
+		t.Fatalf("explicit paths: browser=%+v log=%+v", cfg.Browser, cfg.Log)
 	}
 }
 
@@ -126,15 +95,15 @@ func TestLoadRejects(t *testing.T) {
 		{"empty file", ``, "config: empty file"},
 		{"empty watch", `watch: []`, "at least one guild"},
 		{"too many guilds", `watch:
-  - {guildId: "1", channelIds: ["a"]}
-  - {guildId: "2", channelIds: ["b"]}
-  - {guildId: "3", channelIds: ["c"]}
-  - {guildId: "4", channelIds: ["d"]}
-  - {guildId: "5", channelIds: ["e"]}`, "at most 4"},
+  - {guildId: "1", channelIds: ["16"]}
+  - {guildId: "2", channelIds: ["17"]}
+  - {guildId: "3", channelIds: ["18"]}
+  - {guildId: "4", channelIds: ["19"]}
+  - {guildId: "5", channelIds: ["10"]}`, "at most 4"},
 		{"guild without channels", `watch: [{guildId: "1", channelIds: []}]`, "watch[0].channelIds"},
 		{"duplicate channel", `watch:
-  - {guildId: "1", channelIds: ["a"]}
-  - {guildId: "2", channelIds: ["a"]}`, "watch[1].channelIds"},
+  - {guildId: "1", channelIds: ["16"]}
+  - {guildId: "2", channelIds: ["16"]}`, "watch[1].channelIds"},
 		{"duplicate rule name", minimal + `  - name: release-alerts
     pattern: x`, "rules[1].name"},
 		{"bad rule name", minimal + `  - name: "Bad Name"
@@ -144,6 +113,14 @@ func TestLoadRejects(t *testing.T) {
 		{"rule channel not watched", minimal + `  - name: other
     channelIds: ["999"]
     pattern: x`, "rules[1].channelIds"},
+		{"guild name", `watch: [{guildId: "My Server", channelIds: ["2"]}]`, "watch[0].guildId"},
+		{"direct messages", `watch: [{guildId: "@me", channelIds: ["2"]}]`, "watch[0].guildId"},
+		{"channel URL", `watch: [{guildId: "1", channelIds: ["https://discord.com/channels/1/2"]}]`, "watch[0].channelIds"},
+		{"empty channel", `watch: [{guildId: "1", channelIds: [""]}]`, "watch[0].channelIds"},
+		{"author name", minimal + `  - name: other
+    authorIds: ["bot"]`, "rules[1].authorIds"},
+		{"role name", minimal + `  - name: other
+    roleIds: ["@everyone"]`, "rules[1].roleIds"},
 		{"bad regex", minimal + `  - name: bad-re
     pattern: "("`, "rules[1].pattern"},
 		{"port clash", minimal + `api: {listen: "127.0.0.1:9223"}

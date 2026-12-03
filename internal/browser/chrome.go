@@ -96,13 +96,21 @@ const portFileName = "DevToolsActivePort"
 func checkProfileFree(ctx context.Context, profileDir string) error {
 	b, err := os.ReadFile(filepath.Join(profileDir, portFileName))
 	if err != nil {
-		return nil // no usable file: Chrome may still own the profile
+		// Missing or unreadable: Chrome may still own the profile, which
+		// its handoff then shows.
+		return nil
 	}
-	port, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	// Only a port number may go into the probe's URL: any other text could
+	// make it contact another host.
+	port, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || port < 1 || port > 65535 {
+		return nil // not written by Chrome, so it says nothing
+	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if _, err := cdp.BrowserWebSocketURL(probe, "http://127.0.0.1:"+strings.TrimSpace(port)); err == nil {
-		return fmt.Errorf("%w (debug port %s)", ErrProfileInUse, strings.TrimSpace(port))
+	if _, err := cdp.BrowserWebSocketURL(probe, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+		return fmt.Errorf("%w (debug port %d)", ErrProfileInUse, port)
 	}
 	return nil // stale file from an earlier run
 }
@@ -147,7 +155,7 @@ func Launch(ctx context.Context, o Options) (*Chrome, error) {
 	if err := cmd.Start(); err != nil {
 		stderrR.Close()
 		stderrW.Close()
-		return nil, fmt.Errorf("%w: %s: %v", ErrStart, o.ChromePath, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrStart, o.ChromePath, err)
 	}
 	stderrW.Close()
 	stderrDone := make(chan struct{})
@@ -192,7 +200,7 @@ func (c *Chrome) startupExit() error {
 		if c.exitErr == nil {
 			return fmt.Errorf("%w: chrome exited with status 0 before debugger startup completed", ErrProfileInUse)
 		}
-		return fmt.Errorf("browser: chrome exited before debugger startup completed: %v", c.exitErr)
+		return fmt.Errorf("browser: chrome exited before debugger startup completed: %w", c.exitErr)
 	default:
 		return nil
 	}
@@ -241,9 +249,11 @@ func (c *Chrome) waitForDebugger(ctx context.Context, announcement *debuggerAnno
 	}
 }
 
-// Exited is closed when the Chrome process ends; ExitErr then says how.
+// Exited is closed when the Chrome process ends.
 func (c *Chrome) Exited() <-chan struct{} { return c.exited }
 
+// ExitErr returns how the Chrome process ended, as exec.Cmd.Wait reports it:
+// nil for exit status 0, and also while Chrome still runs.
 func (c *Chrome) ExitErr() error {
 	select {
 	case <-c.exited:

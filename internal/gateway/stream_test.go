@@ -86,7 +86,7 @@ func assertEachMessageDecodesBeforeNext(t *testing.T, comp Compression, payloads
 	}
 }
 
-// wantOp reads the op from a sample payload; all samples start with {"op":N.
+// wantOp reads the op from a sample payload.
 func wantOp(payload string) int {
 	var p struct {
 		Op int `json:"op"`
@@ -148,13 +148,13 @@ func TestStreamCloseWithUndrainedPayloads(t *testing.T) {
 		t.Fatalf("buffer did not fill: %d of %d", len(s.Payloads()), cap(s.out))
 	}
 
-	closed := make(chan error, 1)
-	go func() { closed <- s.Close() }()
+	closed := make(chan struct{})
+	go func() {
+		s.Close()
+		close(closed)
+	}()
 	select {
-	case err := <-closed:
-		if err != nil {
-			t.Fatalf("Close = %v, want nil", err)
-		}
+	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close hung with an undrained Payloads buffer")
 	}

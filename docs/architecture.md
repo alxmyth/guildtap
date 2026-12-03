@@ -30,7 +30,8 @@ browser demonstration is a separate executable with its action/opener packages
 inside the example's `internal` tree. Go's internal-package visibility prevents
 the service and SDK from importing those implementations. The example reuses
 repository Chrome/CDP helpers for browser mechanics, while its Discord access
-goes exclusively through the public SDK.
+goes exclusively through the public SDK. Those internal helpers mean it cannot
+be copied out of this module; `examples/subscribe/` can.
 
 The SDK and event package depend only on the Go standard library. No in-process
 capture library, native plugin loader, hosted tenancy or action execution API is

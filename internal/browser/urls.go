@@ -5,39 +5,32 @@ import (
 	"strings"
 )
 
-// RedactURL returns a Sink URL fit for a log or evidence file: the userinfo,
-// query and fragment are dropped, since Discord's verify, password-reset and
-// OAuth flows put tokens there. The scheme is kept, so about:blank and
-// Chrome's error pages stay recognisable. A URL that does not parse is cut
-// the same way as written, so the evidence keeps its scheme, host and path.
-func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return redactRaw(raw)
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
-}
+// redactedURL stands in for a URL RedactURL cannot show safely.
+const redactedURL = "(redacted URL)"
 
-// redactRaw drops the query, fragment and userinfo of a URL url.Parse
-// rejects: everything from the first ? or #, and in the authority after
-// "://", everything up to its last @.
-func redactRaw(raw string) string {
-	if i := strings.IndexAny(raw, "?#"); i >= 0 {
-		raw = raw[:i]
-	}
-	scheme, rest, ok := strings.Cut(raw, "://")
-	if !ok {
+// RedactURL returns a Sink URL fit for a log or evidence file: only the
+// scheme, host and path are kept, since Discord's verify, password-reset and
+// OAuth flows put tokens in the query and fragment, and userinfo is a
+// credential. It fails closed. A URL without both a scheme and a host is
+// replaced whole, as is one that does not parse, because there is no telling
+// where a credential in it would be; about:blank, which every window opens
+// at, is the exception. A path with an @ may embed another URL's userinfo
+// and is dropped. The @ of /channels/@me, Discord's own page for a signed-in
+// user outside any server, is literal and not a credential, and seeing that
+// page in a log shows that a window is not on its watched channel.
+func RedactURL(raw string) string {
+	if raw == "about:blank" {
 		return raw
 	}
-	authority, path := rest, ""
-	if i := strings.IndexAny(rest, "/\\"); i >= 0 {
-		authority, path = rest[:i], rest[i:]
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return redactedURL
 	}
-	if i := strings.LastIndex(authority, "@"); i >= 0 {
-		authority = authority[i+1:]
+	kept := url.URL{Scheme: u.Scheme, Host: u.Host}
+	if !strings.Contains(strings.TrimPrefix(u.Path, "/channels/@me"), "@") {
+		kept.Path, kept.RawPath = u.Path, u.RawPath
 	}
-	return scheme + "://" + authority + path
+	return kept.String()
 }
 
 // IsHCaptchaHost reports whether host is hcaptcha.com or one of its

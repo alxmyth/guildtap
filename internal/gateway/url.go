@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"strings"
 )
 
 // gatewayHost matches gateway.discord.gg and regional resume hosts such as
@@ -16,9 +15,17 @@ import (
 // hosts, which must be ignored rather than decoded.
 var gatewayHost = regexp.MustCompile(`^gateway(-[a-z0-9-]+)?\.discord\.gg$`)
 
+// rawGatewayURL matches the raw text of a URL with a gatewayHost, for one that
+// url.Parse rejects. Chrome reports URLs canonicalised, so the host is always
+// plain lowercase text; it ends at the first character no host can hold. The
+// userinfo runs to the authority's last @, so no @ may follow the host within
+// the authority. A backslash ends the authority, as it does in Chrome.
+var rawGatewayURL = regexp.MustCompile(`^wss?://([^/?#\\]*@)?gateway(-[a-z0-9-]+)?\.discord\.gg([^a-z0-9.@%/?#\\-][^@/?#\\]*)?([/?#\\]|$)`)
+
 // Compression is the value of the gateway URL's compress= parameter.
 type Compression string
 
+// The compressions a Stream decodes.
 const (
 	CompressionZlib Compression = "zlib-stream"
 	CompressionZstd Compression = "zstd-stream"
@@ -28,9 +35,9 @@ const (
 // (voice sockets, third-party sockets). Frames for such sockets are ignored.
 var ErrNotGateway = errors.New("gateway: not a gateway socket")
 
-// ErrSocketURL marks a gateway socket URL that does not parse. It stands in
-// for the parser's error, which quotes the whole URL, query string and any token in
-// it included, so that no Handler can log the URL by mistake.
+// ErrSocketURL marks a gateway socket URL that does not parse. It replaces
+// the parser's error, which quotes the whole URL and any token in it, so no
+// Handler can log the URL by mistake.
 var ErrSocketURL = errors.New("gateway: socket URL does not parse")
 
 // ParseSocketURL reports the compression of a gateway socket URL. It returns
@@ -42,7 +49,7 @@ func ParseSocketURL(raw string) (Compression, error) {
 		// A page's other sockets are ignored whether or not their URL
 		// parses; only a gateway socket's must be reported, since its
 		// guild would otherwise go unwatched without a word.
-		if mayBeGateway(raw) {
+		if rawGatewayURL.MatchString(raw) {
 			return "", ErrSocketURL
 		}
 		return "", ErrNotGateway
@@ -61,37 +68,4 @@ func ParseSocketURL(raw string) (Compression, error) {
 	default:
 		return "", fmt.Errorf("gateway: unsupported compression %q", string(comp))
 	}
-}
-
-// mayBeGateway reports whether a URL that url.Parse rejects may be a
-// gateway socket's. It reads the host from the authority as written: after
-// "://", up to any path, query, fragment, backslash, space or control
-// character, without userinfo or port, percent-decoded. When that host is
-// not a plain hostname, it errs towards reporting: any authority naming
-// discord.gg counts, since a gateway socket ignored by mistake leaves its
-// guild unwatched without a word.
-func mayBeGateway(raw string) bool {
-	_, rest, ok := strings.Cut(raw, "://")
-	if !ok {
-		return false
-	}
-	if i := strings.IndexFunc(rest, func(c rune) bool {
-		return strings.ContainsRune("/?#\\", c) || c <= ' ' || c == 0x7f
-	}); i >= 0 {
-		rest = rest[:i]
-	}
-	if i := strings.LastIndex(rest, "@"); i >= 0 {
-		rest = rest[i+1:]
-	}
-	host, _, _ := strings.Cut(strings.ToLower(rest), ":")
-	if dec, err := url.PathUnescape(host); err == nil {
-		host = dec
-	}
-	if gatewayHost.MatchString(host) {
-		return true
-	}
-	plain := !strings.ContainsFunc(host, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-')
-	})
-	return !plain && strings.Contains(strings.ToLower(rest), "discord.gg")
 }

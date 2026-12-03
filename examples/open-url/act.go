@@ -68,6 +68,10 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err := validateActorEndpoint(o.events); err != nil {
 		return o, err
 	}
+	if o.rules != "" && len(splitRules(o.rules)) == 0 {
+		// Selecting nothing must not widen to every event.
+		return o, errors.New("open-url: --rules names no rule")
+	}
 	if o.queue < 1 || o.queue > 256 {
 		return o, errors.New("open-url: --queue must be in 1-256")
 	}
@@ -85,10 +89,8 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	for _, capture := range statepaths.CaptureProfiles(home) {
-		if sameDirectory(o.profile, capture) {
-			return o, errors.New("open-url: action and Discord capture profiles must be separate")
-		}
+	if sameDirectory(o.profile, statepaths.CaptureProfile(home)) {
+		return o, errors.New("open-url: action and Discord capture profiles must be separate")
 	}
 	return o, nil
 }
@@ -139,7 +141,7 @@ func runAct(args []string) error {
 	var chrome *opener.Opener
 	handler := func(callCtx context.Context, destination string) error {
 		if !ready.Load() {
-			return errors.New("open-url: source is not ready")
+			return action.ErrNotReady
 		}
 		return chrome.Open(callCtx, destination)
 	}
@@ -227,7 +229,7 @@ func runActor(ctx context.Context, stream *client.Client, acts *action.Runner, c
 				log.Info("message_received", "messageId", frame.Message.MessageID, "receivedAt", frame.ReceivedAt)
 				if !ready.Load() {
 					log.Info("action_result", "messageId", frame.Message.MessageID,
-						"status", "rejected", "reason", "source_not_ready")
+						"status", action.StatusRejected, "reason", "source_not_ready")
 					continue
 				}
 				logActionResult(log, acts.Submit(*frame.Message, frame.ReceivedAt))

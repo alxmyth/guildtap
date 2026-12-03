@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -132,7 +134,7 @@ func TestDispatchEvidenceKeepsFullMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := `{"id":"` + id + `","channel_id":"2000","guild_id":"1000","content":"rebuild","author":{"username":"bot"},"embeds":[{"url":"https://example.com/item"}],"components":[],"attachments":[]}`
+	data := `{"id":"` + id + `","channel_id":"2000","guild_id":"1000","content":"hello","author":{"username":"bot"},"embeds":[{"url":"https://example.com/item"}],"components":[],"attachments":[]}`
 	for _, typ := range []string{"MESSAGE_CREATE", "MESSAGE_UPDATE"} {
 		t.Run(typ, func(t *testing.T) {
 			rec, line := dispatchEvidence("1000", gateway.Dispatch{Type: typ, Seq: 7, Data: []byte(data), ReceivedAt: created.Add(1500 * time.Millisecond)})
@@ -322,7 +324,7 @@ func TestUnsupportedSocketKeepsTheURLOut(t *testing.T) {
 
 func TestWindowFlagsRequireGuildAndChannel(t *testing.T) {
 	var w windowFlags
-	for _, bad := range []string{"", "1000", "/2000", "1000/"} {
+	for _, bad := range []string{"", "1000", "/2000", "1000/", "1000/2000/3000", "a b/c", "1000/../2000", "-1/2000", "1000/2000?x"} {
 		if err := w.Set(bad); err == nil {
 			t.Errorf("Set(%q) accepted a malformed window", bad)
 		}
@@ -330,7 +332,146 @@ func TestWindowFlagsRequireGuildAndChannel(t *testing.T) {
 	if err := w.Set("1000/2000"); err != nil {
 		t.Fatalf("Set(1000/2000): %v", err)
 	}
-	if !slices.Equal(w, windowFlags{"1000/2000"}) {
+	if !slices.Equal(w, windowFlags{{"1000", "2000"}}) {
 		t.Errorf("windows = %v, want [1000/2000]", w)
+	}
+}
+
+// Anyone in the guild writes the author name and the content.
+func TestDispatchEvidencePrintsMessagesQuoted(t *testing.T) {
+	data := []byte(`{"id":"175928847299117063","content":"\\u001b]52;c;x\\u0007\\n[1000] forged","author":{"username":"\\u001b[2J\\nforged"}}`)
+	_, line := dispatchEvidence("1000", gateway.Dispatch{Type: "MESSAGE_CREATE", Data: data})
+	if strings.ContainsAny(line, "\x1b\x07") || strings.Count(line, "\n") != 1 {
+		t.Errorf("line %q carries control characters from the message", line)
+	}
+}
+
+func TestHCaptchaEvidencePrintsThePathEscaped(t *testing.T) {
+	_, line, ok := hcaptchaEvidence("1000", "https://hcaptcha.com/%1b[2J%0aforged")
+	if !ok || strings.ContainsAny(line, "\x1b\n") {
+		t.Errorf("line %q (recorded %v) carries control characters from the URL", line, ok)
+	}
+}
+
+func TestOpenEvidenceTightensAnExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spike.jsonl")
+	if err := os.WriteFile(path, []byte("earlier run\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil { // whatever the umask
+		t.Fatal(err)
+	}
+	f, err := openEvidence(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	assertMode(t, path, 0o600)
+	if b, err := os.ReadFile(path); err != nil || string(b) != "earlier run\n" {
+		t.Errorf("evidence = %q (err %v), want the earlier run kept", b, err)
+	}
+}
+
+// --out /dev/null discards the evidence; its mode is not the spike's to change.
+func TestOpenEvidenceLeavesADeviceAlone(t *testing.T) {
+	before, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := openEvidence(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if after, err := os.Stat(os.DevNull); err != nil || after.Mode() != before.Mode() {
+		t.Errorf("mode = %v (err %v), want %v kept", after.Mode(), err, before.Mode())
+	}
+}
+
+// The evidence is meant to be attached to bug reports.
+func TestRunMarkerOmitsTheProfilePath(t *testing.T) {
+	recs := runFakeSpike(t, func(*fakeChrome, string) { terminateSelf(t) }, nil)
+	if got, want := recordKeys(recs[0]), []string{"chrome", "event", "tabs", "ts", "windows"}; recs[0]["event"] != "run_started" || !slices.Equal(got, want) {
+		t.Errorf("run marker = %v, want keys %v", recs[0], want)
+	}
+}
+
+// A Chrome that stays up but whose event loop ends brings no more events:
+// spike must stop with the error rather than report zero frames for good.
+func TestSpikeEndsWithTheEventLoop(t *testing.T) {
+	drop := func(f *fakeChrome, out string) {
+		// Let spike receive the navigation's answer, or it would fail there.
+		// The fake reports the navigation after answering it, and the client
+		// reads both in order.
+		waitRecorded(t, out, "navigated")
+		f.drop()
+	}
+	runFakeSpike(t, drop, func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "browser event loop ended")
+	})
+}
+
+func TestLoginEndsOnSIGTERM(t *testing.T) {
+	fake, args := newFakeChrome(t)
+	done := make(chan error, 1)
+	go func() { done <- runLogin(args) }()
+	fake.waitOpened(t)
+	terminateSelf(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("login = %v after SIGTERM, want nil", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("login did not return after SIGTERM")
+	}
+}
+
+// runFakeSpike runs spike against a fake Chrome, calls act with the evidence
+// path once its window is open, and returns the evidence. check judges
+// spike's error; nil wants none.
+func runFakeSpike(t *testing.T, act func(f *fakeChrome, out string), check func(error) bool) []map[string]any {
+	t.Helper()
+	fake, args := newFakeChrome(t)
+	out := filepath.Join(t.TempDir(), "spike.jsonl")
+	done := make(chan error, 1)
+	go func() { done <- runSpike(append(args, "--out", out, "--window", "1000/2000")) }()
+	fake.waitOpened(t)
+	act(fake, out)
+	select {
+	case err := <-done:
+		if check == nil && err != nil || check != nil && !check(err) {
+			t.Errorf("spike = %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("spike did not return")
+	}
+	return readRecords(t, out)
+}
+
+// waitRecorded waits until the evidence at path holds the event.
+func waitRecorded(t *testing.T, path, event string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		b, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(b), `"event":"`+event+`"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s event was recorded (err %v)", event, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func terminateSelf(t *testing.T) {
+	t.Helper()
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
 	}
 }
