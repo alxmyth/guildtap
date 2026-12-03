@@ -84,35 +84,45 @@ type Referenced struct {
 // LatencyMs is message age across the Discord and service clocks; it is not a
 // measurement of processing or subscription delivery latency.
 type Message struct {
-	Schema            int          `json:"schema"`
-	Type              string       `json:"type"` // TypeMessage
-	ID                string       `json:"id"`   // "<bootID>-<seq>", set by the hub
-	MessageID         string       `json:"messageId"`
-	CreatedAt         time.Time    `json:"createdAt"`
-	ReceivedAt        time.Time    `json:"receivedAt"`
-	LatencyMs         int64        `json:"latencyMs"`
-	Replayed          bool         `json:"replayed"`
-	Guild             Ref          `json:"guild"`
-	Channel           Ref          `json:"channel"`
-	Author            Author       `json:"author"`
-	Content           string       `json:"content"`
-	ContentText       string       `json:"contentText"`
-	Embeds            []Embed      `json:"embeds"`
-	Components        []Link       `json:"components"`
-	Attachments       []Attachment `json:"attachments"`
-	Links             []string     `json:"links"`
-	Mentions          Mentions     `json:"mentions"`
-	ReferencedMessage *Referenced  `json:"referencedMessage"`
-	MatchedRules      []string     `json:"matchedRules"`
+	Schema     int       `json:"schema"`
+	Type       string    `json:"type"` // TypeMessage
+	ID         string    `json:"id"`   // "<bootID>-<seq>", set by the hub
+	MessageID  string    `json:"messageId"`
+	CreatedAt  time.Time `json:"createdAt"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	LatencyMs  int64     `json:"latencyMs"`
+	// Replayed marks a copy sent from the replay buffer after a reconnect.
+	Replayed bool   `json:"replayed"`
+	Guild    Ref    `json:"guild"`
+	Channel  Ref    `json:"channel"`
+	Author   Author `json:"author"`
+	// Content is raw Discord markup. ContentText is the same text with role,
+	// user and channel mentions replaced by names where those are known.
+	// Both are empty for a message that carries its text only in components
+	// or in a forwarded message.
+	Content     string       `json:"content"`
+	ContentText string       `json:"contentText"`
+	Embeds      []Embed      `json:"embeds"`
+	Components  []Link       `json:"components"` // link buttons, flattened
+	Attachments []Attachment `json:"attachments"`
+	// Links are the distinct http(s) URLs from the content, embed URLs,
+	// descriptions and field values, link buttons and attachments.
+	Links    []string `json:"links"`
+	Mentions Mentions `json:"mentions"`
+	// ReferencedMessage is the message replied to, or nil.
+	ReferencedMessage *Referenced `json:"referencedMessage"`
+	MatchedRules      []string    `json:"matchedRules"` // configured rule names; empty when none matched
 }
 
-// Reason describes a guild condition contributing to overall source health.
+// Reason describes a condition contributing to overall source health. GuildID
+// is empty when the condition is Chrome itself being unreachable.
 type Reason struct {
 	GuildID string `json:"guildId"`
 	Reason  string `json:"reason"`
 }
 
-// Status is emitted on every overall state transition.
+// Status is emitted on every overall state transition. Since is when State was
+// entered, which in this event always equals At.
 type Status struct {
 	Schema   int       `json:"schema"`
 	Type     string    `json:"type"` // TypeStatus
@@ -124,9 +134,12 @@ type Status struct {
 	Since    time.Time `json:"since"`
 }
 
-// Connection is the initial status frame on each SSE connection. It has no SSE
-// cursor. Gap reports that the previous cursor could not be fully honored;
-// Replayed counts the buffered events queued before live delivery.
+// Connection is the initial status frame on each SSE connection. The frame has
+// no SSE id. Gap reports that the previous cursor could not be fully honored;
+// Replayed counts the buffered events queued before live delivery. Cursor is
+// the newest event id when the connection was made, so a consumer that then
+// receives nothing can still resume from it. While replayed events are pending
+// they are older than Cursor, and their own ids are the ones to resume from.
 type Connection struct {
 	Schema   int    `json:"schema"`
 	Type     string `json:"type"` // TypeStatus
@@ -134,6 +147,7 @@ type Connection struct {
 	BootID   string `json:"bootId"`
 	Gap      bool   `json:"gap"`
 	Replayed int    `json:"replayed"`
+	Cursor   string `json:"cursor"`
 }
 
 // Overflow precedes stream closure when a service subscriber queue fills.
