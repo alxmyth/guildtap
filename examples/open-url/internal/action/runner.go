@@ -15,6 +15,7 @@ import (
 	"github.com/alxmyth/guildtap/event"
 )
 
+// Options fixes the trusted message source, the destination and the limits.
 type Options struct {
 	GuildID   string
 	ChannelID string
@@ -28,11 +29,29 @@ type Options struct {
 	Now       func() time.Time
 }
 
+// Handler performs the action on the approved URL. It must honor its context.
+// It returns ErrNotReady only when it has had no side effect; any other error
+// is treated as one that may have followed navigation.
 type Handler func(context.Context, string) error
 
+// Status is the outcome of a submitted message.
+type Status string
+
+const (
+	StatusAccepted  Status = "accepted"
+	StatusRejected  Status = "rejected"
+	StatusDuplicate Status = "duplicate"
+	StatusOverflow  Status = "overflow"
+	StatusStale     Status = "stale"
+	StatusDryRun    Status = "dry_run"
+	StatusCompleted Status = "completed"
+	StatusUncertain Status = "uncertain"
+)
+
+// Result reports an admission decision or the outcome of accepted work.
 type Result struct {
 	MessageID      string
-	Status         string
+	Status         Status
 	Reason         string
 	QueueDelay     time.Duration
 	CommandLatency time.Duration
@@ -43,6 +62,9 @@ type Result struct {
 // Submit never blocks capture to deliver an outcome.
 var ErrResultsOverflow = errors.New("action result buffer is full")
 
+// ErrNotReady is returned by a Handler that refused before any side effect.
+var ErrNotReady = errors.New("action is not ready")
+
 const futureTolerance = 2 * time.Second
 
 type job struct {
@@ -51,6 +73,7 @@ type job struct {
 	receivedAt time.Time
 }
 
+// Runner admits matching messages and runs at most one action at a time.
 type Runner struct {
 	options Options
 	handler Handler
@@ -68,6 +91,7 @@ type Runner struct {
 	nextAllowed time.Time
 }
 
+// New validates options. A nil handler is allowed only for a dry run.
 func New(options Options, handler Handler) (*Runner, error) {
 	if options.GuildID == "" || options.ChannelID == "" {
 		return nil, errors.New("action requires a guild and channel")
@@ -108,7 +132,7 @@ func New(options Options, handler Handler) (*Runner, error) {
 // accepted result means queued, not navigated. Rejections are returned directly;
 // accepted work receives one asynchronous result from Results.
 func (r *Runner) Submit(message event.Message, receivedAt time.Time) Result {
-	result := Result{MessageID: message.MessageID, Status: "rejected"}
+	result := Result{MessageID: message.MessageID, Status: StatusRejected}
 	now := r.options.Now()
 	switch {
 	case message.MessageID == "":
@@ -144,31 +168,32 @@ func (r *Runner) admit(item job, now time.Time) Result {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
-		result.Status, result.Reason = "rejected", "runner stopped"
+		result.Status, result.Reason = StatusRejected, "runner stopped"
 		return result
 	}
 	r.expireRecent(now)
 	_, pending := r.pending[item.messageID]
 	_, recent := r.recent[item.messageID]
 	if pending || recent || r.active || now.Before(r.nextAllowed) {
-		result.Status, result.Reason = "duplicate", "message or URL is already reserved"
+		result.Status, result.Reason = StatusDuplicate, "message or URL is already reserved"
 		return result
 	}
 	if len(r.pending)+len(r.recent) >= max(1024, r.options.QueueSize+1) {
-		result.Status, result.Reason = "overflow", "deduplication capacity is full"
+		result.Status, result.Reason = StatusOverflow, "deduplication capacity is full"
 		return result
 	}
 	r.pending[item.messageID] = struct{}{}
 	select {
 	case r.queue <- item:
-		result.Status = "accepted"
+		result.Status = StatusAccepted
 	default:
 		delete(r.pending, item.messageID)
-		result.Status, result.Reason = "overflow", "action queue is full"
+		result.Status, result.Reason = StatusOverflow, "action queue is full"
 	}
 	return result
 }
 
+// Results delivers the outcome of each accepted message and closes after Run.
 func (r *Runner) Results() <-chan Result { return r.results }
 
 // Run is single-use. Handlers must honor their context to release the execution
@@ -195,7 +220,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.shutdown(ctx.Err())
 		case item := <-r.queue:
 			if ctx.Err() != nil {
-				if err := r.publish(r.result(item, "rejected", "runner stopped before execution", r.options.Now(), time.Time{})); err != nil {
+				if err := r.publish(r.result(item, StatusRejected, "runner stopped before execution", r.options.Now(), time.Time{})); err != nil {
 					return err
 				}
 				return r.shutdown(ctx.Err())
@@ -214,17 +239,17 @@ func (r *Runner) execute(ctx context.Context, item job) error {
 		return r.publish(r.result(item, status, reason, startedAt, time.Time{}))
 	}
 	r.mu.Lock()
-	if r.active || startedAt.Before(r.nextAllowed) {
+	if startedAt.Before(r.nextAllowed) {
 		r.mu.Unlock()
 		r.finish(item, startedAt, false)
-		return r.publish(r.result(item, "duplicate", "URL is already reserved", startedAt, time.Time{}))
+		return r.publish(r.result(item, StatusDuplicate, "URL is already reserved", startedAt, time.Time{}))
 	}
 	r.active = true
 	r.mu.Unlock()
 	if r.options.DryRun {
 		finishedAt := r.options.Now()
 		r.finish(item, finishedAt, true)
-		return r.publish(r.result(item, "dry_run", "", finishedAt, startedAt))
+		return r.publish(r.result(item, StatusDryRun, "", finishedAt, startedAt))
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, r.options.Timeout)
 	defer cancel()
@@ -233,6 +258,7 @@ func (r *Runner) execute(ctx context.Context, item job) error {
 		var commandErr error
 		defer func() {
 			if recover() != nil {
+				// The panic value is dropped: it can hold private text.
 				commandErr = errors.New("action handler panicked")
 			}
 			done <- commandErr
@@ -242,14 +268,18 @@ func (r *Runner) execute(ctx context.Context, item job) error {
 	select {
 	case err := <-done:
 		finishedAt := r.options.Now()
+		if errors.Is(err, ErrNotReady) {
+			r.finish(item, finishedAt, false)
+			return r.publish(r.result(item, StatusRejected, "source is not ready", finishedAt, startedAt))
+		}
 		r.finish(item, finishedAt, true)
-		status, reason := "completed", ""
+		status, reason := StatusCompleted, ""
 		if err != nil || commandCtx.Err() != nil {
-			status, reason = "uncertain", "handler failed or was canceled; navigation may have occurred"
+			status, reason = StatusUncertain, "handler failed or was canceled; navigation may have occurred"
 		}
 		return r.publish(r.result(item, status, reason, finishedAt, startedAt))
 	case <-commandCtx.Done():
-		if err := r.publish(r.result(item, "uncertain", "handler deadline or cancellation; navigation may have occurred", r.options.Now(), startedAt)); err != nil {
+		if err := r.publish(r.result(item, StatusUncertain, "handler deadline or cancellation; navigation may have occurred", r.options.Now(), startedAt)); err != nil {
 			return err
 		}
 		select {
@@ -262,17 +292,17 @@ func (r *Runner) execute(ctx context.Context, item job) error {
 	}
 }
 
-func (r *Runner) freshness(createdAt, now time.Time) (string, string) {
+func (r *Runner) freshness(createdAt, now time.Time) (Status, string) {
 	if createdAt.After(now.Add(futureTolerance)) {
-		return "rejected", "message timestamp is in the future"
+		return StatusRejected, "message timestamp is in the future"
 	}
 	if now.Sub(createdAt) > r.options.MaxAge {
-		return "stale", "message exceeded maximum age"
+		return StatusStale, "message exceeded maximum age"
 	}
 	return "", ""
 }
 
-func (r *Runner) finish(item job, now time.Time, executed bool) {
+func (r *Runner) finish(item job, now time.Time, startCooldown bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.pending, item.messageID)
@@ -280,8 +310,8 @@ func (r *Runner) finish(item job, now time.Time, executed bool) {
 	// Admission reserves capacity, so unexpired IDs never need eviction.
 	r.recent[item.messageID] = now.Add(r.options.MaxAge + futureTolerance)
 	r.recentOrder = append(r.recentOrder, item.messageID)
-	if executed {
-		r.active = false
+	r.active = false
+	if startCooldown {
 		r.nextAllowed = now.Add(r.options.Cooldown)
 	}
 }
@@ -297,7 +327,7 @@ func (r *Runner) expireRecent(now time.Time) {
 	}
 }
 
-func (r *Runner) result(item job, status, reason string, at, startedAt time.Time) Result {
+func (r *Runner) result(item job, status Status, reason string, at, startedAt time.Time) Result {
 	result := Result{MessageID: item.messageID, Status: status, Reason: reason, TotalLatency: nonnegative(at.Sub(item.receivedAt))}
 	if !startedAt.IsZero() {
 		result.QueueDelay = nonnegative(startedAt.Sub(item.receivedAt))
@@ -325,7 +355,7 @@ func (r *Runner) shutdown(cause error) error {
 	for {
 		select {
 		case item := <-r.queue:
-			if err := r.publish(r.result(item, "rejected", "runner stopped before execution", r.options.Now(), time.Time{})); err != nil {
+			if err := r.publish(r.result(item, StatusRejected, "runner stopped before execution", r.options.Now(), time.Time{})); err != nil {
 				return err
 			}
 		default:

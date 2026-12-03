@@ -5,7 +5,11 @@ subscribes through the public `client` package; the Discord service does not
 import, register, or execute it. Its action policy lives in this directory.
 Other consumers can implement unrelated actions without these packages.
 
-Start the watcher separately, then run this example from the repository root.
+The example imports Guildtap's `internal` packages to control Chrome, so it
+builds only inside this repository. To write a consumer in your own module,
+start from the [subscription example](../subscribe/).
+
+Start Guildtap separately, then run this example from the repository root.
 Replace the three IDs with a test guild, channel, and message author you trust:
 
 ```sh
@@ -19,7 +23,7 @@ go run ./examples/open-url \
 This defaults to dry run and does not start Chrome. A fresh message from the
 configured author and channel containing `https://example.com/` produces a
 `dry_run` result. Add `--rules test-announcement` if that rule exists in your
-watcher configuration and you want to filter the subscription. Run
+Guildtap configuration and you want to filter the subscription. Run
 `go run ./examples/open-url --help` for all flags.
 
 To enable navigation, restart the same command with `--execute`. For a separate
@@ -54,7 +58,9 @@ skipped. A handler failure or timeout is reported as `uncertain` and is not
 automatically retried.
 
 The example pauses admission when the stream reports an unhealthy source or
-disconnects, and checks readiness again before opening the browser. Queue and
+disconnects, and checks readiness again before opening the browser. An action
+refused by that second check is reported as `rejected` without starting the
+destination cooldown, because no browser command was sent. Queue and
 result buffers are bounded; overflow is visible. Duplicate suppression is
 process-local, so restarting can miss pending actions or permit a repeated
 announcement. No exactly-once browser guarantee is made. A timed-out handler
@@ -71,8 +77,8 @@ JSON output includes admission/outcome reasons, queue time, browser-command
 duration, and total time from the SDK's local frame receipt. `browser_event`
 records provide request/main-frame navigation evidence for the approved URL.
 These measure application work separately from service-to-consumer delivery.
-Command completion does not mean a website accepted the user. The
-watcher's `latencyMs` is a separate cross-clock message-age diagnostic.
+Command completion does not mean the page loaded or accepted a request.
+Guildtap's `latencyMs` is a separate cross-clock message-age diagnostic.
 
 Discord content, embeds, links, attachment filenames, and names are untrusted.
 An application's source/destination authorization, idempotency, output escaping,

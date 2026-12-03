@@ -12,7 +12,7 @@ go run ./examples/subscribe -endpoint http://127.0.0.1:7777/events
 ```
 
 `-rules` selects comma-separated configured rule names. With no selection, the
-subscription receives all events. `-buffer` bounds the application-owned SDK
+subscription receives all events. Empty names in the list are ignored. `-buffer` bounds the application-owned SDK
 channel between 1 and 4096 events; the default is 64. Ctrl-C or SIGTERM cancels
 the stream. A terminal protocol error, a full SDK channel, or an output failure
 ends the program with exit code 1 and a classified JSON error on stderr. Raw

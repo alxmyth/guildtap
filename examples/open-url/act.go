@@ -139,7 +139,7 @@ func runAct(args []string) error {
 	var chrome *opener.Opener
 	handler := func(callCtx context.Context, destination string) error {
 		if !ready.Load() {
-			return errors.New("open-url: source is not ready")
+			return action.ErrNotReady
 		}
 		return chrome.Open(callCtx, destination)
 	}
@@ -227,7 +227,7 @@ func runActor(ctx context.Context, stream *client.Client, acts *action.Runner, c
 				log.Info("message_received", "messageId", frame.Message.MessageID, "receivedAt", frame.ReceivedAt)
 				if !ready.Load() {
 					log.Info("action_result", "messageId", frame.Message.MessageID,
-						"status", "rejected", "reason", "source_not_ready")
+						"status", action.StatusRejected, "reason", "source_not_ready")
 					continue
 				}
 				logActionResult(log, acts.Submit(*frame.Message, frame.ReceivedAt))

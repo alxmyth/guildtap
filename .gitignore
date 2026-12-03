@@ -6,11 +6,14 @@
 guildtap.yaml
 discord-watch.yaml
 *.jsonl
+*.jsonl.*
+*.log
+*.log.*
+*.local.json
 .worktrees/
 /samples/
 
-# Tooling
+# Local files
 .DS_Store
-*.local.json
 /guildtap
 /discord-watch

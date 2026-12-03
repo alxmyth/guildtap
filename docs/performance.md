@@ -8,7 +8,7 @@ must be assessed independently of the work those applications perform.
 | Observation | Meaning |
 |---|---|
 | Discord `createdAt` | Creation time derived from the Discord message snowflake |
-| Wire message `receivedAt` | Watcher's decoded gateway dispatch receipt, after source decompression and the decoded queue |
+| Wire message `receivedAt` | Guildtap's decoded gateway dispatch receipt, after source decompression and the decoded queue |
 | Wire `latencyMs` | `receivedAt - createdAt`; cross-clock diagnostic age, possibly negative |
 | SDK `client.Event.ReceivedAt` | Local complete SSE frame receipt, immediately before JSON validation and channel enqueue |
 | Application dequeue | When the consumer reads the delivered SDK event from its channel |
@@ -34,7 +34,7 @@ then exercises normalization, rule matching, hub fanout, real loopback HTTP SSE,
 the public client and consumer dequeue. It waits for the connection handshake
 before measurement and retains a local monotonic producer start. Each delivered
 message ID, query-bearing URL and rule match must agree before a result counts.
-Fixtures contain no private Discord data.
+Fixtures are synthetic.
 
 The benchmark is warmed, serial and uses one subscriber. It compares no audit
 sink with JSON audit encoding/writes to `io.Discard`; neither case measures actual
@@ -68,25 +68,13 @@ is declared until those paths are measured with the deployed logging behavior.
 Browser opening, page rendering and remote site responses are consumer
 application concerns and are not measured here.
 
-## Recorded run
+## Observed results
 
-A run on a developer machine that was busy with other work. These are
-observations, not an isolated performance acceptance test.
+Single exploratory runs of this benchmark on a developer machine that was busy
+with other work gave dequeue medians under 1 ms in both variants, with p95 and
+p99 reaching roughly 10 to 20 ms. The variants ran different iteration counts,
+so they are not a matched comparison, and these figures are not an acceptance
+result. Expect different numbers on your machine; run the command above.
 
-```sh
-go test ./internal/runner -run '^$' -bench '^BenchmarkDispatchToConsumer$' -benchmem -benchtime=1s -count=1
-```
-
-| Variant | Delivered / retained | Mean ns/op as ms | Dequeue p50 | Dequeue p95 | Dequeue p99 | Bytes / allocations per op |
-|---|---|---|---|---|---|---|
-| No audit sink | 813 / 813 | 2.032 ms | 0.357 ms | 8.783 ms | 14.398 ms | 8,374 / 54 |
-| JSON audit to discard | 1,233 / 1,233 | 2.665 ms | 0.857 ms | 12.290 ms | 19.123 ms | 9,991 / 56 |
-
-All retained observations fit inside the latest-10,000 sample ring; every
-submitted event was verified. Both variants passed. The overall 5.544-second
-test duration includes setup and benchmark calibration. Adaptive iteration counts
-differ; these cases are not a matched-load comparison, and their differences
-must not be attributed solely to audit encoding.
-
-A controlled quieter run and sustained/burst tests with actual disk logging are
-needed before selecting or asserting a delivery SLO.
+A controlled run on an idle host, and sustained and burst tests with actual disk
+logging, are needed before selecting or asserting a delivery objective.

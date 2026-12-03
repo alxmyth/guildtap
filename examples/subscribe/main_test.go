@@ -76,7 +76,7 @@ func send(w http.ResponseWriter, data string) {
 
 func TestSubscriptionMetadataAndRecoverySignals(t *testing.T) {
 	const private = "PRIVATE-MESSAGE-NAME"
-	const target = "https://website.invalid/product?offer=PRIVATE-OFFER&source=PRIVATE-Source"
+	const target = "https://example.invalid/page?first=PRIVATE-FIRST&second=PRIVATE-SECOND"
 	payload, err := json.Marshal(map[string]any{
 		"schema": 1, "type": "message", "id": "boot-1", "messageId": "111", "replayed": true,
 		"guild":   map[string]string{"id": "222", "name": private},
@@ -110,7 +110,7 @@ func TestSubscriptionMetadataAndRecoverySignals(t *testing.T) {
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"-endpoint", srv.URL, "-rules", "first, second", "-buffer", "16"}, out, &stderr)
+		done <- run(ctx, []string{"-endpoint", srv.URL, "-rules", " ,first, ,second", "-buffer", "16"}, out, &stderr)
 	}()
 	waitRecords(t, out, 6)
 	cancel()
@@ -121,7 +121,7 @@ func TestSubscriptionMetadataAndRecoverySignals(t *testing.T) {
 		t.Fatalf("rule selection = %q", got)
 	}
 	output := out.String()
-	for _, secret := range []string{private, target, "PRIVATE-OFFER", "PRIVATE-Source", "website.invalid", "https://"} {
+	for _, secret := range []string{private, target, "PRIVATE-FIRST", "PRIVATE-SECOND", "example.invalid", "https://"} {
 		if strings.Contains(output+stderr.String(), secret) {
 			t.Fatalf("output exposed private payload %q", secret)
 		}
@@ -247,5 +247,15 @@ func TestInvalidArgumentsDoNotEchoValues(t *testing.T) {
 		if stdout.Len() != 0 || strings.Contains(stderr.String(), "PRIVATE") || strings.Contains(stderr.String(), "private.invalid") {
 			t.Fatalf("argument values exposed: stdout=%q stderr=%q", &stdout, &stderr)
 		}
+	}
+}
+
+func TestHelpDescribesFlags(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"-endpoint", "https://private.invalid/", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "comma-separated rule names") || strings.Contains(stderr.String(), "private.invalid") {
+		t.Fatalf("help = %q", &stderr)
 	}
 }
