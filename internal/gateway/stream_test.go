@@ -243,6 +243,36 @@ func TestStreamFinishedByPeerFailsLaterPush(t *testing.T) {
 	}
 }
 
+// ParseSocketURL is the only compression check, so a value it never returns
+// must still end the stream with an error rather than leave Push blocked on
+// a pipe that nobody reads.
+func TestStreamUnknownCompressionFailsAtOnce(t *testing.T) {
+	s := NewStream(Compression("deflate"))
+	defer s.Close()
+	select {
+	case _, ok := <-s.Payloads():
+		if ok {
+			t.Fatal("unknown compression produced a payload")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Payloads did not close for an unknown compression")
+	}
+	if err := s.Err(); err == nil || !strings.Contains(err.Error(), "unsupported compression") {
+		t.Fatalf("Err = %v, want an unsupported compression error", err)
+	}
+	msg := zlibMessages(t, samplePayloads[:1])[0]
+	pushed := make(chan error, 1)
+	go func() { pushed <- s.Push(msg) }()
+	select {
+	case err := <-pushed:
+		if err == nil {
+			t.Fatal("Push to a failed stream must fail")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Push blocked on a stream with an unknown compression")
+	}
+}
+
 func TestStreamLargePayloadSpanningReads(t *testing.T) {
 	big := `{"op":0,"s":3,"t":"READY","d":{"blob":"` + string(bytes.Repeat([]byte("x"), 300_000)) + `"}}`
 	msgs := zlibMessages(t, []string{big, samplePayloads[3]})
