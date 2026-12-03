@@ -31,7 +31,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	rules := flags.String("rules", "", "comma-separated rule names (empty means all events)")
 	buffer := flags.Int("buffer", 64, "bounded event buffer (1-4096)")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(stderr, "Usage: subscribe [-endpoint URL] [-rules name,name] [-buffer 64]")
+		fmt.Fprintln(stderr, "Usage: subscribe [flags]")
+		flags.SetOutput(stderr)
+		flags.PrintDefaults()
 		return 0
 	} else if err != nil || flags.NArg() != 0 {
 		return fail(stderr, "invalid_flags")
@@ -40,10 +42,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "invalid_buffer")
 	}
 	var selected []string
-	if *rules != "" {
-		selected = strings.Split(*rules, ",")
-		for i := range selected {
-			selected[i] = strings.TrimSpace(selected[i])
+	for _, name := range strings.Split(*rules, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			selected = append(selected, name)
 		}
 	}
 	stream, err := client.New(client.Options{URL: *endpoint, Rules: selected})
