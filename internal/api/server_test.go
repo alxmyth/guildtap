@@ -322,6 +322,32 @@ func TestHostGuardForms(t *testing.T) {
 	}
 }
 
+func TestHostGuardAcceptsListenHost(t *testing.T) {
+	s := New(hub.New(hub.Options{}), func(string) bool { return true }, func() Health { return Health{State: "ok"} })
+	cases := []struct {
+		listen string
+		hosts  []string
+	}{
+		{"127.0.0.2:7777", []string{"127.0.0.2:7777", "127.0.0.2"}},
+		{"[::1]:7777", []string{"[::1]:7777", "[::1]"}},
+	}
+	for _, c := range cases {
+		h, err := s.Handler(c.listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range c.hosts {
+			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			req.Host = host
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("listen %q, Host %q: status = %d, want 200", c.listen, host, rec.Code)
+			}
+		}
+	}
+}
+
 func TestHandlerRejectsBadListen(t *testing.T) {
 	s := New(hub.New(hub.Options{}), func(string) bool { return true }, func() Health { return Health{} })
 	for _, listen := range []string{"127.0.0.1", "127.0.0.1:0", "127.0.0.1:"} {

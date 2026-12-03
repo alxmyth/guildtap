@@ -59,15 +59,26 @@ func New(h *hub.Hub, known func(string) bool, health func() Health) *Server {
 // name the listen address. A port-less loopback name is also accepted: a
 // rebinding page can never make the browser send a loopback Host.
 func (s *Server) Handler(listen string) (http.Handler, error) {
-	_, port, err := net.SplitHostPort(listen)
+	listenHost, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return nil, fmt.Errorf("api: listen address %q: %w", listen, err)
 	}
 	if port == "" || port == "0" {
 		return nil, fmt.Errorf("api: listen address %q needs a concrete port for the Host check", listen)
 	}
+	hosts := []string{"127.0.0.1", "localhost", "[::1]"}
+	// Config accepts any loopback IP, such as 127.0.0.2, so clients that
+	// address the service by that IP must pass too. Only a loopback IP is
+	// added, which a rebinding page cannot make the browser send.
+	if ip := net.ParseIP(listenHost); ip != nil && ip.IsLoopback() {
+		if ip.To4() == nil {
+			hosts = append(hosts, "["+listenHost+"]")
+		} else {
+			hosts = append(hosts, listenHost)
+		}
+	}
 	allowed := map[string]bool{}
-	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
+	for _, host := range hosts {
 		allowed[host] = true
 		allowed[host+":"+port] = true
 	}
