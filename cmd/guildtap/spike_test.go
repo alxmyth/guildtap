@@ -399,9 +399,11 @@ func TestRunMarkerOmitsTheProfilePath(t *testing.T) {
 // A Chrome that stays up but whose event loop ends brings no more events:
 // spike must stop with the error rather than report zero frames for good.
 func TestSpikeEndsWithTheEventLoop(t *testing.T) {
-	drop := func(f *fakeChrome) {
+	drop := func(f *fakeChrome, out string) {
 		// Let spike receive the navigation's answer, or it would fail there.
-		time.Sleep(200 * time.Millisecond)
+		// The fake reports the navigation after answering it, and the client
+		// reads both in order.
+		waitRecorded(t, out, "navigated")
 		f.drop()
 	}
 	runFakeSpike(t, drop, func(err error) bool {
@@ -425,16 +427,17 @@ func TestLoginEndsOnSIGTERM(t *testing.T) {
 	}
 }
 
-// runFakeSpike runs spike against a fake Chrome, calls act once its window is
-// open, and returns the evidence. check judges spike's error; nil wants none.
-func runFakeSpike(t *testing.T, act func(*fakeChrome), check func(error) bool) []map[string]any {
+// runFakeSpike runs spike against a fake Chrome, calls act with the evidence
+// path once its window is open, and returns the evidence. check judges
+// spike's error; nil wants none.
+func runFakeSpike(t *testing.T, act func(f *fakeChrome, out string), check func(error) bool) []map[string]any {
 	t.Helper()
 	fake, args := newFakeChrome(t)
 	out := filepath.Join(t.TempDir(), "spike.jsonl")
 	done := make(chan error, 1)
 	go func() { done <- runSpike(append(args, "--out", out, "--window", "1000/2000")) }()
 	fake.waitOpened(t)
-	act(fake)
+	act(fake, out)
 	select {
 	case err := <-done:
 		if check == nil && err != nil || check != nil && !check(err) {
@@ -444,6 +447,22 @@ func runFakeSpike(t *testing.T, act func(*fakeChrome), check func(error) bool) [
 		t.Fatal("spike did not return")
 	}
 	return readRecords(t, out)
+}
+
+// waitRecorded waits until the evidence at path holds the event.
+func waitRecorded(t *testing.T, path, event string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		b, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(b), `"event":"`+event+`"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s event was recorded (err %v)", event, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func terminateSelf(t *testing.T) {

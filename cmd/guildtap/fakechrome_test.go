@@ -62,7 +62,8 @@ func relayFakeChrome(target string, args []string) {
 	}
 }
 
-// fakeChrome answers every CDP command with success.
+// fakeChrome answers every CDP command with success and reports a navigation
+// after answering it.
 type fakeChrome struct {
 	mu     sync.Mutex
 	conn   *websocket.Conn
@@ -112,6 +113,12 @@ func (f *fakeChrome) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res := map[string]any{"targetId": "t1", "sessionId": "s1", "product": "Chrome/1"}
 		if c.WriteJSON(map[string]any{"id": req.ID, "result": res}) != nil {
 			return
+		}
+		if req.Method == "Page.navigate" {
+			frame := map[string]any{"id": "f1", "url": req.Params["url"]}
+			if c.WriteJSON(map[string]any{"sessionId": "s1", "method": "Page.frameNavigated", "params": map[string]any{"frame": frame}}) != nil {
+				return
+			}
 		}
 		// login opens its page directly; spike opens about:blank and then
 		// navigates.
