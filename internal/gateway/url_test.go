@@ -37,6 +37,12 @@ func TestParseSocketURL(t *testing.T) {
 		{"unparsable", "wss://gateway.discord.gg/%zz?token=SECRET", "", ErrSocketURL, ""},
 		{"unparsable regional with port", "wss://gateway-us-east1-b.discord.gg:443/%zz?token=SECRET", "", ErrSocketURL, ""},
 		{"unparsable with userinfo", "wss://user@gateway.discord.gg/%zz", "", ErrSocketURL, ""},
+		// url.Parse rejects these, but the host is the gateway's.
+		{"backslash after host", "wss://gateway.discord.gg\\?encoding=json&compress=zlib-stream", "", ErrSocketURL, ""},
+		{"control character after host", "wss://gateway.discord.gg\x01?encoding=json&compress=zlib-stream", "", ErrSocketURL, ""},
+		{"space after host", "wss://gateway.discord.gg ?encoding=json", "", ErrSocketURL, ""},
+		{"percent-encoded host", "wss://gateway%2Ediscord.gg/%zz", "", ErrSocketURL, ""},
+		{"undecodable host naming discord.gg", "wss://gate%zzway.discord.gg/?encoding=json", "", ErrSocketURL, ""},
 		// A third-party socket is ignored, as when its URL parses, rather
 		// than reported as a gateway this package cannot decode.
 		{"unparsable other host", "wss://example.com/%zz?token=SECRET", "", ErrNotGateway, ""},

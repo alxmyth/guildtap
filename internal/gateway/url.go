@@ -42,7 +42,7 @@ func ParseSocketURL(raw string) (Compression, error) {
 		// A page's other sockets are ignored whether or not their URL
 		// parses; only a gateway socket's must be reported, since its
 		// guild would otherwise go unwatched without a word.
-		if gatewayHost.MatchString(rawHost(raw)) {
+		if mayBeGateway(raw) {
 			return "", ErrSocketURL
 		}
 		return "", ErrNotGateway
@@ -63,20 +63,35 @@ func ParseSocketURL(raw string) (Compression, error) {
 	}
 }
 
-// rawHost returns the host of a URL that url.Parse rejects, read from its
-// authority as written: after "://", before any path, query or fragment,
-// without userinfo or port. It returns "" when raw has no authority.
-func rawHost(raw string) string {
+// mayBeGateway reports whether a URL that url.Parse rejects may be a
+// gateway socket's. It reads the host from the authority as written: after
+// "://", up to any path, query, fragment, backslash, space or control
+// character, without userinfo or port, percent-decoded. When that host is
+// not a plain hostname, it errs towards reporting: any authority naming
+// discord.gg counts, since a gateway socket ignored by mistake leaves its
+// guild unwatched without a word.
+func mayBeGateway(raw string) bool {
 	_, rest, ok := strings.Cut(raw, "://")
 	if !ok {
-		return ""
+		return false
 	}
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+	if i := strings.IndexFunc(rest, func(c rune) bool {
+		return strings.ContainsRune("/?#\\", c) || c <= ' ' || c == 0x7f
+	}); i >= 0 {
 		rest = rest[:i]
 	}
 	if i := strings.LastIndex(rest, "@"); i >= 0 {
 		rest = rest[i+1:]
 	}
-	host, _, _ := strings.Cut(rest, ":")
-	return host
+	host, _, _ := strings.Cut(strings.ToLower(rest), ":")
+	if dec, err := url.PathUnescape(host); err == nil {
+		host = dec
+	}
+	if gatewayHost.MatchString(host) {
+		return true
+	}
+	plain := !strings.ContainsFunc(host, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-')
+	})
+	return !plain && strings.Contains(strings.ToLower(rest), "discord.gg")
 }
