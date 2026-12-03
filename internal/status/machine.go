@@ -3,6 +3,7 @@
 package status
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -40,6 +41,8 @@ const (
 	degradedHold    = 30 * time.Second
 	downAfter       = 2 * time.Minute
 )
+
+var livenessReason = fmt.Sprintf("no gateway frames for %ds", int(livenessTimeout/time.Second))
 
 type guild struct {
 	socketOpen bool
@@ -270,7 +273,7 @@ func (g *guild) raw(now time.Time) (GuildState, string) {
 		return Connecting, "awaiting first READY"
 	}
 	if now.Sub(g.lastFrame) > livenessTimeout {
-		return Reconnecting, "no gateway frames for 90s"
+		return Reconnecting, livenessReason
 	}
 	return OKGuild, ""
 }
