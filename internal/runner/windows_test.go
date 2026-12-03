@@ -375,8 +375,9 @@ func TestRunWindowsRefusedCloseEndsSession(t *testing.T) {
 // down, is not reopened every windowSpacing: each failure in a row waits a
 // relaunchBackoff step longer.
 func TestRunWindowsBacksOffAPageThatKeepsFailing(t *testing.T) {
+	const step = 3 * time.Second
 	saved := relaunchBackoff
-	relaunchBackoff = []time.Duration{time.Minute}
+	relaunchBackoff = []time.Duration{step}
 	t.Cleanup(func() { relaunchBackoff = saved })
 	fake := &cdpFake{navigate: func(int) navReply { return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"} }}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -384,9 +385,12 @@ func TestRunWindowsBacksOffAPageThatKeepsFailing(t *testing.T) {
 	_, _, done := runFake(t, ctx, fake)
 
 	waitFor(t, "the failed tab to be closed", func() bool { return fake.seen("Target.closeTarget") == 1 })
-	time.Sleep(windowSpacing + 2*time.Second)
-	if n := fake.seen("Target.createTarget"); n != 1 {
-		t.Errorf("createTarget calls = %d within windowSpacing + 2 s of a failed load, want 1 (no reopen before the backoff)", n)
+	closed := time.Now()
+	waitFor(t, "the failed tab to be reopened", func() bool { return fake.seen("Target.createTarget") >= 2 })
+	// The wait runs from when the open returned, just after the close, so
+	// allow a little slack below windowSpacing + step.
+	if waited, want := time.Since(closed), windowSpacing+step-time.Second; waited < want {
+		t.Errorf("reopened %v after the failed load, want at least %v (windowSpacing + backoff step)", waited, want)
 	}
 	select {
 	case err := <-done:
