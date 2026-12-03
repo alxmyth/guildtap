@@ -9,10 +9,10 @@
 </p>
 
 Guildtap turns Discord channels you already have access to into a feed for your
-own tools, even when you’re a regular server member. It uses your existing
-Discord account and streams new messages as JSON. Run one local service and
-subscribe from several tools using Server-Sent Events (SSE) over HTTP or the
-Go client.
+own tools, even when you’re a regular server member. It uses a Discord user
+account signed in to Chrome, not a bot (see the [warning](#check-the-fit)), and
+streams new messages as JSON. Run one local service and subscribe from several
+tools using Server-Sent Events (SSE) over HTTP or the Go client.
 
 ## What you can build
 
@@ -20,9 +20,9 @@ Go client.
   posts or a message mentions a role you follow.
 - **A local feed or dashboard.** Have your app’s backend combine updates from
   several servers and display the channel, author, message text, and links.
-- **A workflow trigger.** Have a script react to a new post announcing that a
-  release has opened. Optional rules can tag messages by channel, author, role
-  mention, or text so each subscriber can select what it needs.
+- **A workflow trigger.** Have a script react to a new post announcing a
+  release. Optional rules can tag messages by channel, author, role mention, or
+  text so each subscriber can select what it needs.
 
 Each message event includes the text, embeds, attachments, link buttons, and
 extracted URLs, along with source names and IDs. Your application decides how to
@@ -30,7 +30,8 @@ display that data or what action to take.
 
 ## Check the fit
 
-Run Guildtap on **macOS with Google Chrome**. The service keeps a dedicated
+Run Guildtap on **macOS with Google Chrome**. Code paths for other operating
+systems are untested and unsupported. The service keeps a dedicated
 Chrome window open with one tab per server, up to four servers. Keep the Mac
 awake to reduce capture interruptions. Building from source requires
 **Go 1.27.1 or later**.
@@ -44,8 +45,13 @@ buffer resets on restart.
 
 > [!WARNING]
 > Guildtap reads Discord through a user account signed in to a dedicated Chrome
-> profile. Discord may restrict or revoke access to its services for using
-> Guildtap. Local programs can read the unauthenticated feed and access
+> profile. It is not a Discord bot. **Discord's terms prohibit automating user
+> accounts, and accounts can be terminated for it.** Use Guildtap at your own
+> risk, with an account you can afford to lose.
+>
+> Guildtap is not affiliated with or endorsed by Discord.
+>
+> Local programs can read the unauthenticated feed and access
 > Chrome’s debug port for the signed-in profile. The local event log contains
 > full message payloads. See [local state and privacy](docs/operations.md#local-state-and-privacy).
 
@@ -146,11 +152,12 @@ and links as untrusted input.
 - [Run in the background on macOS](docs/operations.md#run-in-the-background-on-macos)
   using launchd.
 - [Upgrade from discord-watch](docs/operations.md#upgrading-from-discord-watch)
-  to keep using existing local state.
+  if you used an earlier build under that name.
 - [Architecture](docs/architecture.md) for how capture and subscribers fit
   together.
 - [Delivery measurements](docs/performance.md) for the local benchmark and its
   scope.
+- [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
 
 ## License
 

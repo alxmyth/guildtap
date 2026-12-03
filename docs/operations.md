@@ -26,6 +26,9 @@ keys. See the [example configuration](../guildtap.example.yaml).
 | `browser.debugPort` | `9223` | Chrome's debug port; must differ from the API port |
 | `log.eventsFile` | `~/.local/share/guildtap/events.jsonl` | Audit log of every published event |
 
+For `replayBufferSize`, `replayMaxAge` and `debugPort`, 0 or omitted means the
+default.
+
 A rule needs at least one criterion and matches when all of its criteria match.
 Guildtap publishes captured messages from all watched channels and adds the
 names of matching rules to `matchedRules`. A subscriber can request
@@ -40,12 +43,18 @@ are always included. Guildtap expands `~/` in `profileDir` and `eventsFile`.
 | `login` | Open the capture profile at Discord's login page |
 | `check-config` | Validate the configuration and exit |
 | `install-agent` | Write the macOS launch agent (see [background setup](#run-in-the-background-on-macos)) |
-| `spike` | Diagnose capture. Pass `--window GUILD_ID/CHANNEL_ID` for each target. Output defaults to `spike.jsonl` in the current directory. Use `--out PATH` to change it. |
+| `spike` | Diagnose capture. Pass `--window GUILD_ID/CHANNEL_ID` for each target. Appends to `spike.jsonl` in the current directory, or to `--out PATH`. `--separate-windows` opens each server in its own window instead of a tab, to compare the layouts. |
 | `version` | Print the version |
 
 `login` and `spike` take `--profile`, `--chrome` and `--port` (default 9223). If
 you change the capture profile, Chrome executable or debug port in the
 configuration, pass the same values to them.
+
+`login` and `spike` use the same profile and debug port as `run`, so stop the
+service first, for example to sign in again when the Discord session expires.
+Press Ctrl-C in a foreground `run`. For the launch agent, use the `bootout`
+command [below](#run-in-the-background-on-macos), because launchd restarts an
+agent that is only killed. Then load it again with `bootstrap`.
 
 `spike` records full message-create and message-update payloads from any
 channel the gateway session delivers. It prints author names and message
@@ -111,17 +120,17 @@ target. Failed rotation preserves records by continuing to append. launchd
 does not rotate `stdout.log` or `stderr.log`. `guildtap run --log-file PATH`
 gives a foreground run the same rotating log. Foreground runs default to stderr.
 
-The repository ignores local configuration, JSONL files, build output and the
-private `samples/` directory. These rules do not cover every custom runtime
-path, rotated file or exported archive, and do not remove files from Git
-history. Keep profiles, private configs, captured messages and their rotated
+The repository ignores `guildtap.yaml`, JSONL and log files with their rotated
+copies, and build output. These rules do not cover every custom runtime path or
+exported archive, and do not remove files from Git history. Keep profiles, private configs, captured messages and their rotated
 copies out of public uploads. Use synthetic IDs, names, timestamps and
 `example.com` URLs in shared fixtures and reports; replacing only message text
 can leave identifying metadata or private URL parameters behind.
 
 ## Upgrading from discord-watch
 
-Guildtap was previously named discord-watch.
+Guildtap was previously named discord-watch. Skip this section unless you used
+a build under that name.
 
 - When `~/.local/share/discord-watch` exists, the default paths above stay
   there, even if `~/.local/share/guildtap` also exists, and so does the open-url
