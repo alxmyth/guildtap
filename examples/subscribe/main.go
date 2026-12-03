@@ -47,6 +47,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			selected = append(selected, name)
 		}
 	}
+	if *rules != "" && len(selected) == 0 {
+		// Selecting nothing must not widen to every event.
+		return fail(stderr, "invalid_rules")
+	}
 	stream, err := client.New(client.Options{URL: *endpoint, Rules: selected})
 	if err != nil {
 		return fail(stderr, "invalid_options")

@@ -239,6 +239,7 @@ func TestInvalidArgumentsDoNotEchoValues(t *testing.T) {
 		{"-buffer", "https://private.invalid/?secret=PRIVATE"},
 		{"-endpoint", "ftp://private.invalid/?secret=PRIVATE"},
 		{"PRIVATE-POSITIONAL"},
+		{"-rules", " , "},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != 1 {
