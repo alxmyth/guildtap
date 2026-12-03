@@ -44,6 +44,11 @@ func TestParseSocketURL(t *testing.T) {
 		{"unparsable other host naming the gateway", "wss://example.com/gateway.discord.gg/%zz", "", ErrNotGateway, ""},
 		{"unparsable remote auth", "wss://remote-auth-gateway.discord.gg/%zz", "", ErrNotGateway, ""},
 		{"unparsable remote auth host", "wss://remote-auth-gateway.discord.gg%2f/%zz", "", ErrNotGateway, ""},
+		{"unparsable with two @ in userinfo", "wss://user:p@ss@gateway.discord.gg/%zz", "", ErrSocketURL, ""},
+		{"unparsable with @ in path", "wss://gateway.discord.gg/@x/%zz", "", ErrSocketURL, ""},
+		{"unparsable port", "wss://gateway.discord.gg:port/?token=SECRET", "", ErrSocketURL, ""},
+		{"gateway named in userinfo", "wss://gateway.discord.gg:x@example.com/%zz", "", ErrNotGateway, ""},
+		{"gateway named in userinfo with port", "wss://gateway.discord.gg:443@example.com/%zz", "", ErrNotGateway, ""},
 		{"unparsable longer host", "wss://gateway.discord.gg.example.com/%zz", "", ErrNotGateway, ""},
 		{"unparsable without authority", "gateway.discord.gg/%zz", "", ErrNotGateway, ""},
 	}

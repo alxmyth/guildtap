@@ -17,8 +17,10 @@ var gatewayHost = regexp.MustCompile(`^gateway(-[a-z0-9-]+)?\.discord\.gg$`)
 
 // rawGatewayURL matches the raw text of a URL with a gatewayHost, for one that
 // url.Parse rejects. Chrome reports URLs canonicalised, so the host is always
-// plain lowercase text; it ends at the first character no host can hold.
-var rawGatewayURL = regexp.MustCompile(`^wss?://([^/?#@]*@)?gateway(-[a-z0-9-]+)?\.discord\.gg([^a-z0-9.@%-]|$)`)
+// plain lowercase text; it ends at the first character no host can hold. The
+// userinfo runs to the authority's last @, so no @ may follow the host within
+// the authority. A backslash ends the authority, as it does in Chrome.
+var rawGatewayURL = regexp.MustCompile(`^wss?://([^/?#\\]*@)?gateway(-[a-z0-9-]+)?\.discord\.gg([^a-z0-9.@%/?#\\-][^@/?#\\]*)?([/?#\\]|$)`)
 
 // Compression is the value of the gateway URL's compress= parameter.
 type Compression string
