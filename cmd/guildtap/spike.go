@@ -508,7 +508,7 @@ func runSpike(args []string) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("spike: open window %s: %w", target, err)
 		}
 		sink.register(w, sw)
 		cctx, cancel = context.WithTimeout(ctx, spikeCallTimeout)
@@ -518,7 +518,7 @@ func runSpike(args []string) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("spike: navigate window %s: %w", target, err)
 		}
 		all = append(all, sw)
 	}
