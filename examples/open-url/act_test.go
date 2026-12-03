@@ -72,6 +72,25 @@ func TestActRejectsMissingBindingAndUnsafeOptions(t *testing.T) {
 	}
 }
 
+// A --profile written with a leading ~ expands against HOME before the
+// separation check, so the capture profile spelled that way is refused too.
+func TestActExpandsTildeProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for in, want := range map[string]string{"~": home, "~/action": filepath.Join(home, "action")} {
+		o, err := parseActOptions(append(validActArgs(), "--profile", in))
+		if err != nil || o.profile != want {
+			t.Errorf("--profile %s: profile=%q, err=%v; want %q", in, o.profile, err, want)
+		}
+	}
+	for _, root := range []string{"guildtap", "discord-watch"} {
+		capture := "~/.local/share/" + root + "/chrome-profile"
+		if _, err := parseActOptions(append(validActArgs(), "--profile", capture)); err == nil {
+			t.Errorf("capture profile %q accepted as the action profile", capture)
+		}
+	}
+}
+
 func TestActKeepsLegacyProfileDefault(t *testing.T) {
 	for _, roots := range [][]string{{"discord-watch"}, {"discord-watch", "guildtap"}} {
 		t.Run(strings.Join(roots, "+"), func(t *testing.T) {
