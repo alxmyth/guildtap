@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -336,7 +337,7 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 		return nil
 	case cerr == nil:
 		return fmt.Errorf("%w: %w", errTabFailed, err)
-	case chromeAnswered(cerr):
+	case targetGone(cerr):
 		// Chrome no longer has the tab, and the event that reports its
 		// loss may not have been routed yet. Forgetting it here queues the
 		// reopen either way; the loss reported later, or already, finds no
@@ -344,9 +345,17 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 		r.WindowLost(win)
 		return fmt.Errorf("%w: %w", errTabFailed, err)
 	}
-	// Only a tab that cannot be closed, because Chrome no longer answers,
-	// ends the session.
+	// A tab that cannot be closed ends the session: Chrome no longer
+	// answers, or refused for another reason and the tab may still be
+	// open, where opening another would leave it running untracked.
 	return fmt.Errorf("%w (closing the tab: %v)", err, cerr)
+}
+
+// targetGone reports whether err is Chrome's answer that the target does
+// not exist, the only answer that proves a tab is already closed.
+func targetGone(err error) bool {
+	e, ok := errors.AsType[*cdp.Error](err)
+	return ok && strings.Contains(strings.ToLower(e.Message), "no target with given id")
 }
 
 // chromeAnswered reports whether err is Chrome's answer to a call, a page

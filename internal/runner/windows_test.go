@@ -78,13 +78,16 @@ type navReply struct {
 // navigate, when set, chooses the answer to the n-th Page.navigate (from 1);
 // otherwise every navigation succeeds. Closing a target reports it
 // detached, as Chrome does; closing one that is gone is a protocol error.
+// closeRefused makes every close a protocol error other than "no target",
+// with the tab left open.
 type cdpFake struct {
-	mu       sync.Mutex
-	methods  []string
-	targets  int
-	gone     map[string]bool // target IDs
-	navigate func(n int) navReply
-	conn     *websocket.Conn
+	mu           sync.Mutex
+	methods      []string
+	targets      int
+	gone         map[string]bool // target IDs
+	navigate     func(n int) navReply
+	closeRefused bool
+	conn         *websocket.Conn
 }
 
 func (f *cdpFake) seen(method string) int {
@@ -147,7 +150,9 @@ func (f *cdpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		case "Target.closeTarget":
 			id := req.Params["targetId"].(string)
-			if f.gone[id] {
+			if f.closeRefused {
+				reply["error"] = map[string]any{"code": -32000, "message": "Internal error"}
+			} else if f.gone[id] {
 				reply["error"] = map[string]any{"code": -32602, "message": "No target with given id found"}
 			} else {
 				event = map[string]any{"method": "Target.detachedFromTarget",
@@ -336,6 +341,34 @@ func TestRunWindowsTabGoneMidNavigate(t *testing.T) {
 		defer r.mu.Unlock()
 		return r.guilds["111"].window != nil && len(r.bySession) == 1
 	})
+}
+
+// A close that Chrome refuses for a reason other than a missing target may
+// leave the tab open, so the session ends, relaunching Chrome, rather than
+// opening a second tab for the guild beside an untracked one.
+func TestRunWindowsRefusedCloseEndsSession(t *testing.T) {
+	fake := &cdpFake{closeRefused: true,
+		navigate: func(int) navReply { return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, done := runFake(t, ctx, fake)
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "closing the tab") {
+			t.Errorf("runWindows = %v, want the refused close", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("runWindows did not return after Chrome refused to close a tab")
+	}
+	if n := fake.seen("Target.createTarget"); n != 1 {
+		t.Errorf("createTarget calls = %d, want 1 (no second tab)", n)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.lostEarly) != 0 {
+		t.Errorf("lostEarly = %v after a refused close, want empty", r.lostEarly)
+	}
 }
 
 // A page that keeps failing to load, as for as long as the network is
