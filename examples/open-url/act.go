@@ -130,8 +130,6 @@ func runAct(args []string) error {
 	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	stream, err := client.New(client.Options{URL: o.events, Rules: splitRules(o.rules)})
 	if err != nil {
