@@ -9,7 +9,11 @@ func TestRedactURL(t *testing.T) {
 		{"https://discord.com/channels/111/222?", "https://discord.com/channels/111/222"},
 		{"about:blank", "about:blank"},
 		{"chrome-error://chromewebdata/", "chrome-error://chromewebdata/"},
-		{"https://discord.com/%zz?token=LEAK-QUERY", ""}, // does not parse
+		// These do not parse, so they are cut as written.
+		{"https://discord.com/%zz?token=LEAK-QUERY", "https://discord.com/%zz"},
+		{"https://LEAK-USER:LEAK-PASS@discord.com/%zz#LEAK-FRAGMENT", "https://discord.com/%zz"},
+		{"https://LEAK-USER@discord.com/a@b/%zz", "https://discord.com/a@b/%zz"},
+		{"https://LEAK-USER@discord.com\\%zz", "https://discord.com\\%zz"},
 	} {
 		if got := RedactURL(tt.raw); got != tt.want {
 			t.Errorf("RedactURL(%q) = %q, want %q", tt.raw, got, tt.want)
