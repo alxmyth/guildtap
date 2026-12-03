@@ -234,7 +234,7 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 		case <-ctx.Done():
 			return nil
 		case <-chrome.Exited():
-			return fmt.Errorf("chrome exited: %s", exitStatus(chrome.ExitErr()))
+			return fmt.Errorf("chrome exited: %s", chrome.ExitStatus())
 		case <-runDone:
 			return fmt.Errorf("cdp connection ended: %w", runErr)
 		case id := <-r.lost:
@@ -493,12 +493,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
-}
-
-// exitStatus describes how Chrome exited; ExitErr is nil for status 0.
-func exitStatus(err error) string {
-	if err == nil {
-		return "exit status 0"
-	}
-	return err.Error()
 }

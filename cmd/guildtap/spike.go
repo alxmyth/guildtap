@@ -449,7 +449,7 @@ func runSpike(args []string) error {
 		case <-ctx.Done():
 			return nil
 		case <-c.Exited():
-			return fmt.Errorf("chrome exited: %v", c.ExitErr())
+			return fmt.Errorf("chrome exited: %s", c.ExitStatus())
 		case <-ticker.C:
 			// A lost window drops out at the first summary after it is
 			// marked, rather than reporting zero frames until the spike
