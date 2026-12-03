@@ -22,16 +22,16 @@ const (
 // Degraded and NeedsUser are both guild and overall states. They are
 // untyped so they compare against either type without conversion.
 const (
-	Degraded  = "degraded"
-	NeedsUser = "needs_user"
+	Degraded  = event.StateDegraded
+	NeedsUser = event.StateNeedsUser
 )
 
 type Overall string
 
 const (
-	Starting Overall = "starting"
-	OK       Overall = "ok"
-	Down     Overall = "down"
+	Starting Overall = event.StateStarting
+	OK       Overall = event.StateOK
+	Down     Overall = event.StateDown
 )
 
 const (
@@ -289,7 +289,7 @@ func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	prev := m.overall
 	m.overall, m.since = next, now
 	return &event.Status{
-		Schema: event.Schema, Type: "status", At: now,
+		Schema: event.Schema, Type: event.TypeStatus, At: now,
 		State: string(next), Previous: string(prev), Reasons: append([]event.Reason{}, reasons...), Since: now,
 	}
 }

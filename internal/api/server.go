@@ -136,7 +136,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	defer s.hub.Unsubscribe(sub)
 
 	hello, _ := json.Marshal(event.Connection{
-		Schema: event.Schema, Type: "status", State: s.health().State,
+		Schema: event.Schema, Type: event.TypeStatus, State: s.health().State,
 		BootID: s.hub.BootID(), Replayed: info.Replayed, Gap: info.Gap,
 	})
 	if !send(fmt.Sprintf("retry: 500\n\nevent: status\ndata: %s\n\n", hello)) {
@@ -174,9 +174,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				data []byte
 			)
 			if it.Event != nil {
-				kind, data = "message", mustJSON(it.Event)
+				kind, data = event.TypeMessage, mustJSON(it.Event)
 			} else {
-				kind, data = "status", mustJSON(it.Status)
+				kind, data = event.TypeStatus, mustJSON(it.Status)
 			}
 			if !send(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", it.ID, kind, data)) {
 				return

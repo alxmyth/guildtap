@@ -93,7 +93,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Mes
 
 	e := event.Message{
 		Schema:       event.Schema,
-		Type:         "message",
+		Type:         event.TypeMessage,
 		MessageID:    m.ID,
 		CreatedAt:    created,
 		ReceivedAt:   receivedAt.UTC(),

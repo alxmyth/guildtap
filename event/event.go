@@ -8,6 +8,24 @@ import "time"
 // Schema is the current wire schema version.
 const Schema = 1
 
+// Event types: the SSE event name of each frame, and the Type field of the
+// payloads that carry one.
+const (
+	TypeMessage  = "message"
+	TypeStatus   = "status"
+	TypeOverflow = "overflow"
+)
+
+// Overall source states, as carried by Status.State, Status.Previous and
+// Connection.State. Only StateOK means every watched guild is connected.
+const (
+	StateStarting  = "starting"
+	StateOK        = "ok"
+	StateDegraded  = "degraded"
+	StateNeedsUser = "needs_user"
+	StateDown      = "down"
+)
+
 // Ref identifies a guild, channel, or role. Name can be empty when unresolved.
 type Ref struct {
 	ID   string `json:"id"`
@@ -67,7 +85,7 @@ type Referenced struct {
 // measurement of processing or subscription delivery latency.
 type Message struct {
 	Schema            int          `json:"schema"`
-	Type              string       `json:"type"` // "message"
+	Type              string       `json:"type"` // TypeMessage
 	ID                string       `json:"id"`   // "<bootID>-<seq>", set by the hub
 	MessageID         string       `json:"messageId"`
 	CreatedAt         time.Time    `json:"createdAt"`
@@ -97,7 +115,7 @@ type Reason struct {
 // Status is emitted on every overall state transition.
 type Status struct {
 	Schema   int       `json:"schema"`
-	Type     string    `json:"type"` // "status"
+	Type     string    `json:"type"` // TypeStatus
 	ID       string    `json:"id"`
 	At       time.Time `json:"at"`
 	State    string    `json:"state"`
@@ -111,7 +129,7 @@ type Status struct {
 // Replayed counts the buffered events queued before live delivery.
 type Connection struct {
 	Schema   int    `json:"schema"`
-	Type     string `json:"type"` // "status"
+	Type     string `json:"type"` // TypeStatus
 	State    string `json:"state"`
 	BootID   string `json:"bootId"`
 	Gap      bool   `json:"gap"`

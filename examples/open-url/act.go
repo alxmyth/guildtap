@@ -210,15 +210,15 @@ func runActor(ctx context.Context, stream *client.Client, acts *action.Runner, c
 			logActionResult(log, r)
 		case frame := <-frames:
 			switch {
-			case frame.Type == "disconnected":
+			case frame.Type == client.TypeDisconnected:
 				ready.Store(false)
 				log.Warn("source_disconnected")
 			case frame.Connection != nil:
-				ready.Store(frame.Connection.State == "ok")
+				ready.Store(frame.Connection.State == client.StateOK)
 				log.Info("source_status", "state", frame.Connection.State, "bootId", frame.Connection.BootID,
 					"gap", frame.Connection.Gap, "replayed", frame.Connection.Replayed)
 			case frame.Status != nil:
-				ready.Store(frame.Status.State == "ok")
+				ready.Store(frame.Status.State == client.StateOK)
 				log.Info("source_status", "state", frame.Status.State)
 			case frame.Overflow != nil:
 				ready.Store(false)
