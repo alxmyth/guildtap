@@ -25,8 +25,9 @@ type Set struct {
 }
 
 // Compile compiles rules in order. It assumes input already validated by
-// config.Load, which rejects empty or duplicate names and rules with no
-// criteria; Compile only reports a pattern that fails to compile.
+// config.Load, which rejects empty or duplicate names, rules with no
+// criteria and patterns that do not compile. The pattern error remains only
+// for callers that skip Load.
 func Compile(cfg []config.Rule) (*Set, error) {
 	s := &Set{known: map[string]bool{}}
 	for i, c := range cfg {
