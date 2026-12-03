@@ -89,10 +89,9 @@ func (s *Stream) Err() error {
 }
 
 // Close stops the decoder, even if Payloads is not being drained. Safe to
-// call more than once. A Close is a normal end: it always returns nil and
-// does not itself set Err, even though the decompressor sees a truncated
-// stream. A decode error that happened before Close remains visible via Err.
-func (s *Stream) Close() error {
+// call more than once. A Close is a normal end: it does not itself set Err,
+// even though the decompressor sees a truncated stream. A decode error that happened before Close remains visible via Err.
+func (s *Stream) Close() {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closing = true
@@ -101,7 +100,6 @@ func (s *Stream) Close() error {
 		s.pw.Close()
 	})
 	<-s.done
-	return nil
 }
 
 func (s *Stream) run(comp Compression) {
