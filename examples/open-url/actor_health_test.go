@@ -144,7 +144,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 	actorWait(t, navigated, "first approved navigation")
 	// With the status record queued behind the blocked writer, receipt,
 	// acceptance and completion each increment the diagnostic drop counter.
-	awaitActorCondition(t, "first completed action", func() bool { return log.Drops() >= 3 })
+	awaitActorCondition(t, "first completed action", func() bool { return log.drops.Load() >= 3 })
 	send(feed, message("accepted-before-down"))
 	actorWait(t, waiting, "accepted action at readiness boundary")
 	send(feed, status("down", "degraded"))
@@ -152,7 +152,7 @@ func TestActorHealthContinuesWhileDiagnosticWriterIsBlocked(t *testing.T) {
 	send(feed, message("while-down"))
 	close(gate)
 	actorWait(t, refused, "accepted action refused after source downgrade")
-	awaitActorCondition(t, "downgraded action completed", func() bool { return log.Drops() >= 9 })
+	awaitActorCondition(t, "downgraded action completed", func() bool { return log.drops.Load() >= 9 })
 	send(feed, status("up", "ok"))
 	awaitActorCondition(t, "healthy status", ready.Load)
 	send(feed, "")
