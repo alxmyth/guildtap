@@ -42,7 +42,6 @@ const (
 )
 
 type guild struct {
-	id         string
 	socketOpen bool
 	ready      bool
 	everReady  bool
@@ -96,7 +95,7 @@ type Machine struct {
 func New(guildIDs []string, now func() time.Time, onTransition func(event.Status)) *Machine {
 	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now(), reasons: []event.Reason{}}
 	for _, id := range guildIDs {
-		m.guilds[id] = &guild{id: id, reported: Connecting}
+		m.guilds[id] = &guild{reported: Connecting}
 		m.ids = append(m.ids, id)
 	}
 	sort.Strings(m.ids)
