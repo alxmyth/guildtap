@@ -201,6 +201,15 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 	allReconnecting := len(m.ids) > 0
 	for _, id := range m.ids {
 		g := m.guilds[id]
+		if g.degraded != "" && g.reloadDue.IsZero() && !g.lastReload.IsZero() && now.Sub(g.lastReload) > livenessTimeout {
+			// The degraded reload has fired (reloadDue is clear) and
+			// brought no READY within livenessTimeout, so recovery failed.
+			// Drop the degraded hold and treat the guild as reconnecting:
+			// it is reloaded again and counts toward Down.
+			g.degraded, g.ready = "", false
+			g.reported = Reconnecting
+			g.reloadDue = now
+		}
 		raw, reason := g.raw(now)
 		if raw == Reconnecting && now.Sub(g.lastFrame) > livenessTimeout && g.reloadDue.IsZero() {
 			// Liveness expired: require a fresh READY/RESUMED and reload.

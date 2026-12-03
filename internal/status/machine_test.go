@@ -120,6 +120,29 @@ func TestSubscriptionLostDegradedWithHold(t *testing.T) {
 	}
 }
 
+func TestDegradedReloadWithoutReadyKeepsRecovering(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.SubscriptionLost("g1")
+	if r := h.advance(3 * time.Second); len(r) != 1 {
+		t.Fatalf("degraded reload: %v", r)
+	}
+	// The reloaded page never connects.
+	h.m.SocketClosed("g1")
+	if r := h.advance(60 * time.Second); len(r) != 0 {
+		t.Fatalf("reload before liveness expired: %v", r)
+	}
+	if r := h.advance(40 * time.Second); len(r) != 1 {
+		t.Fatalf("a failed degraded reload must be retried: %v", r)
+	}
+	if h.guild("g1") != Reconnecting {
+		t.Fatalf("guild = %s, want reconnecting", h.guild("g1"))
+	}
+	if r := h.advance(2 * time.Minute); len(r) == 0 || h.overall() != Down {
+		t.Fatalf("reloads=%v overall=%s, want more reloads and down", r, h.overall())
+	}
+}
+
 func TestNeedsUserPersistsUntilRestart(t *testing.T) {
 	h := newHarness(t, "g1")
 	h.up("g1")
