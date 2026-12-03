@@ -30,7 +30,7 @@ func (c *testClock) advance(duration time.Duration) {
 }
 
 func fixture() (Options, *testClock) {
-	clock := &testClock{at: time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)}
+	clock := &testClock{at: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)}
 	return Options{
 		GuildID: "owned-guild", ChannelID: "owned-channel", AuthorIDs: []string{"trusted-author"},
 		URL: "https://example.com/", MaxAge: time.Minute, Cooldown: time.Second,
@@ -93,10 +93,10 @@ func TestAdmissionBoundaries(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(*event.Message, *time.Time)
-		status string
+		status Status
 	}{
-		{"guild", func(m *event.Message, _ *time.Time) { m.Guild.ID = "build-guild" }, "rejected"},
-		{"channel", func(m *event.Message, _ *time.Time) { m.Channel.ID = "build-channel" }, "rejected"},
+		{"guild", func(m *event.Message, _ *time.Time) { m.Guild.ID = "other-guild" }, "rejected"},
+		{"channel", func(m *event.Message, _ *time.Time) { m.Channel.ID = "other-channel" }, "rejected"},
 		{"author", func(m *event.Message, _ *time.Time) { m.Author.ID = "another-member" }, "rejected"},
 		{"replay", func(m *event.Message, _ *time.Time) { m.Replayed = true }, "rejected"},
 		{"missing ID", func(m *event.Message, _ *time.Time) { m.MessageID = "" }, "rejected"},
@@ -125,7 +125,7 @@ func TestAdmissionBoundaries(t *testing.T) {
 		tests = append(tests, struct {
 			name   string
 			change func(*event.Message, *time.Time)
-			status string
+			status Status
 		}{link, func(m *event.Message, _ *time.Time) { m.Links = []string{link} }, "rejected"})
 	}
 	for _, test := range tests {
@@ -262,6 +262,33 @@ func TestErrorIsUncertainAndSuppressed(t *testing.T) {
 		if got := runner.Submit(message(clock, id), clock.now()); got.Status != "duplicate" {
 			t.Fatal(got)
 		}
+	}
+	cancel()
+	stopped(t, done)
+}
+
+func TestNotReadyIsRejectedWithoutCooldown(t *testing.T) {
+	options, clock := fixture()
+	var calls atomic.Int32
+	runner := mustNew(t, options, func(context.Context, string) error {
+		if calls.Add(1) == 1 {
+			return ErrNotReady
+		}
+		return nil
+	})
+	runner.Submit(message(clock, "first"), clock.now())
+	cancel, done := start(t, runner)
+	if got := nextResult(t, runner); got.Status != StatusRejected {
+		t.Fatal(got)
+	}
+	if got := runner.Submit(message(clock, "first"), clock.now()); got.Status != StatusDuplicate {
+		t.Fatal(got)
+	}
+	if got := runner.Submit(message(clock, "second"), clock.now()); got.Status != StatusAccepted {
+		t.Fatalf("refusal started the cooldown: %+v", got)
+	}
+	if got := nextResult(t, runner); got.Status != StatusCompleted {
+		t.Fatal(got)
 	}
 	cancel()
 	stopped(t, done)

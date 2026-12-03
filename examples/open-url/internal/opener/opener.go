@@ -1,4 +1,5 @@
-// Package opener keeps one separate Chrome window ready for a notification.
+// Package opener keeps one separate Chrome window ready to open one
+// approved URL.
 package opener
 
 import (
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	windowLabel    = "notification-test"
+	windowLabel    = "open-url"
 	commandTimeout = 5 * time.Second
 )
 
@@ -71,9 +72,6 @@ type Opener struct {
 func New(ctx context.Context, options Options) (*Opener, error) {
 	if options.ProfileDir == "" {
 		return nil, errors.New("opener: a separate profile directory is required")
-	}
-	if options.DebugPort == 0 {
-		options.DebugPort = 9224
 	}
 	if options.DebugPort < 1 || options.DebugPort > 65535 {
 		return nil, errors.New("opener: debug port must be between 1 and 65535")
@@ -141,7 +139,7 @@ func newWithChrome(ctx context.Context, b chrome) (*Opener, error) {
 
 // Open navigates the warmed window once, then raises it. Repeated calls for
 // the same URL raise the window without sending another navigation command.
-// Different URLs are rejected to preserve the page already open.
+// Different URLs are rejected so the open page is not replaced.
 func (o *Opener) Open(ctx context.Context, raw string) error {
 	if err := validateURL(raw); err != nil {
 		return err
@@ -186,6 +184,7 @@ func (o *Opener) Open(ctx context.Context, raw string) error {
 // a fatal failure from an intentional Close or lifetime cancellation.
 func (o *Opener) Done() <-chan struct{} { return o.done }
 
+// Err returns the fatal failure, or nil after an intentional stop.
 func (o *Opener) Err() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -271,6 +270,8 @@ func (o *Opener) invoke(ctx context.Context, operation string, call func(context
 	}
 }
 
+// validateURL is a second check on the operator's URL. The action package owns
+// the stricter policy and passes its canonical form.
 func validateURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
