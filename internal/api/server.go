@@ -14,12 +14,8 @@ import (
 	"github.com/alxmyth/guildtap/internal/hub"
 )
 
-const defaultPingInterval = 15 * time.Second
-
-// writeTimeout bounds each SSE frame write so a client that stops reading
-// cannot pin its handler and hub queue forever. A var so tests can shorten it.
-var writeTimeout = 10 * time.Second
-
+// GuildHealth is one guild's entry in Health. The times are zero before the
+// first frame or heartbeat ACK.
 type GuildHealth struct {
 	State            string    `json:"state"`
 	Reason           string    `json:"reason,omitempty"`
@@ -27,11 +23,13 @@ type GuildHealth struct {
 	LastHeartbeatACK time.Time `json:"lastHeartbeatAck"`
 }
 
+// ChannelHealth is the last message captured from one channel.
 type ChannelHealth struct {
 	LastMessageID string    `json:"lastMessageId"`
 	LastMessageAt time.Time `json:"lastMessageAt"`
 }
 
+// Health is the /health response body.
 type Health struct {
 	Schema      int                      `json:"schema"`
 	BootID      string                   `json:"bootId"`
@@ -44,15 +42,21 @@ type Health struct {
 	Subscribers int                      `json:"subscribers"`
 }
 
+// Server serves one hub's events. Build it with New.
 type Server struct {
 	hub          *hub.Hub
 	known        func(rule string) bool
 	health       func() Health
-	PingInterval time.Duration // <= 0 means the 15 s default
+	pingInterval time.Duration
+	// writeTimeout bounds each SSE frame write so a client that stops reading
+	// cannot pin its handler and hub queue forever.
+	writeTimeout time.Duration
 }
 
+// New returns a server for h. known reports whether a rule name is configured,
+// and health supplies the /health body; both must be safe for concurrent use.
 func New(h *hub.Hub, known func(string) bool, health func() Health) *Server {
-	return &Server{hub: h, known: known, health: health, PingInterval: defaultPingInterval}
+	return &Server{hub: h, known: known, health: health, pingInterval: 15 * time.Second, writeTimeout: 10 * time.Second}
 }
 
 // Handler guards against DNS rebinding by accepting only Host values that
@@ -106,7 +110,7 @@ func (s *Server) Handler(listen string) (http.Handler, error) {
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	h := s.health()
 	w.Header().Set("Content-Type", "application/json")
-	if h.State != "ok" {
+	if h.State != event.StateOK {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	json.NewEncoder(w).Encode(h)
@@ -132,7 +136,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// send writes one frame under a fresh deadline and flushes it; false
 	// means the client is gone or stalled and the stream must end.
 	send := func(frame string) bool {
-		if err := rc.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		if err := rc.SetWriteDeadline(time.Now().Add(s.writeTimeout)); err != nil {
 			return false
 		}
 		if _, err := io.WriteString(w, frame); err != nil {
@@ -140,23 +144,32 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		return rc.Flush() == nil
 	}
+	// sendEvent writes one event frame, without an id line when id is empty.
+	sendEvent := func(id, kind string, v any) bool {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		if id != "" {
+			id = "id: " + id + "\n"
+		}
+		return send(fmt.Sprintf("%sevent: %s\ndata: %s\n\n", id, kind, data))
+	}
 
 	sub, info := s.hub.Subscribe(r.Header.Get("Last-Event-ID"), filter)
 	defer s.hub.Unsubscribe(sub)
 
-	hello, _ := json.Marshal(event.Connection{
+	if !send("retry: 500\n\n") {
+		return
+	}
+	if !sendEvent("", event.TypeStatus, event.Connection{
 		Schema: event.Schema, Type: event.TypeStatus, State: s.health().State,
-		BootID: s.hub.BootID(), Replayed: info.Replayed, Gap: info.Gap,
-	})
-	if !send(fmt.Sprintf("retry: 500\n\nevent: status\ndata: %s\n\n", hello)) {
+		BootID: s.hub.BootID(), Replayed: info.Replayed, Gap: info.Gap, Cursor: info.Cursor,
+	}) {
 		return
 	}
 
-	interval := s.PingInterval
-	if interval <= 0 {
-		interval = defaultPingInterval
-	}
-	ping := time.NewTicker(interval)
+	ping := time.NewTicker(s.pingInterval)
 	defer ping.Stop()
 	var lastID string
 	for {
@@ -171,34 +184,19 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				// Only eviction or Unsubscribe closes C, and our Unsubscribe
 				// is deferred, so this is an eviction: tell the consumer
-				// where to resume.
-				if sub.Overflowed() {
-					overflow, _ := json.Marshal(event.Overflow{LastID: lastID})
-					send(fmt.Sprintf("event: overflow\ndata: %s\n\n", overflow))
-				}
+				// where to resume. lastID is set by now, because an evicted
+				// queue was full and its events have been written.
+				sendEvent("", event.TypeOverflow, event.Overflow{LastID: lastID})
 				return
 			}
-			var (
-				kind string
-				data []byte
-			)
+			kind, payload := event.TypeStatus, any(it.Status)
 			if it.Event != nil {
-				kind, data = event.TypeMessage, mustJSON(it.Event)
-			} else {
-				kind, data = event.TypeStatus, mustJSON(it.Status)
+				kind, payload = event.TypeMessage, it.Event
 			}
-			if !send(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", it.ID, kind, data)) {
+			if !sendEvent(it.ID, kind, payload) {
 				return
 			}
 			lastID = it.ID
 		}
 	}
-}
-
-func mustJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return []byte(`{}`)
-	}
-	return b
 }

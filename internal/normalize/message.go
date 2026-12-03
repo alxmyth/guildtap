@@ -3,6 +3,7 @@ package normalize
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -27,11 +28,15 @@ type rawUser struct {
 	Bot        bool   `json:"bot"`
 }
 
+// componentButton is Discord's component type for a button.
+const componentButton = 2
+
 type rawComponent struct {
 	Type       int            `json:"type"`
 	Label      string         `json:"label"`
 	URL        string         `json:"url"`
 	Components []rawComponent `json:"components"`
+	Accessory  *rawComponent  `json:"accessory"` // the button or thumbnail beside a section
 }
 
 type rawMessage struct {
@@ -69,7 +74,7 @@ type rawMessage struct {
 
 var (
 	mentionRe = regexp.MustCompile(`<(@&|@!|@|#)(\d+)>`)
-	urlRe     = regexp.MustCompile(`https?://[^\s<>"')\]]+`)
+	urlRe     = regexp.MustCompile("(?i)https?://[^\\s<>\"`]+")
 )
 
 // Message converts a MESSAGE_CREATE payload.
@@ -79,11 +84,11 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Mes
 		return event.Message{}, fmt.Errorf("normalize: %w", err)
 	}
 	if m.ID == "" || m.ChannelID == "" {
-		return event.Message{}, fmt.Errorf("normalize: message without id or channel_id")
+		return event.Message{}, errors.New("normalize: message without id or channel_id")
 	}
 	created, err := snowflake.Time(m.ID)
 	if err != nil {
-		return event.Message{}, err
+		return event.Message{}, fmt.Errorf("normalize: %w", err)
 	}
 
 	users := map[string]string{}
@@ -173,14 +178,17 @@ func renderMentions(content string, names Names, users map[string]string) string
 	})
 }
 
-// collectLinks appends link-style buttons (type 2 with an http(s) URL) at any
+// collectLinks appends link-style buttons (those with an http(s) URL) at any
 // depth.
 func collectLinks(c rawComponent, out *[]event.Link) {
-	if c.Type == 2 && isHTTP(c.URL) {
+	if c.Type == componentButton && isHTTP(c.URL) {
 		*out = append(*out, event.Link{Label: c.Label, URL: c.URL})
 	}
 	for _, child := range c.Components {
 		collectLinks(child, out)
+	}
+	if c.Accessory != nil {
+		collectLinks(*c.Accessory, out)
 	}
 }
 
@@ -220,7 +228,54 @@ func (l *linkSet) add(u string) {
 }
 
 func (l *linkSet) addAll(text string) {
-	for _, u := range urlRe.FindAllString(text, -1) {
-		l.add(strings.TrimRight(u, ".,!?;:"))
+	for pos := 0; ; {
+		loc := urlRe.FindStringIndex(text[pos:])
+		if loc == nil {
+			return
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		u := trimURL(text[:start], text[start:end])
+		if !strings.HasSuffix(u, "://") {
+			l.add(u)
+		}
+		// The cut-off part is searched again: in "[https://a](https://b)"
+		// it holds the second URL.
+		pos = start + len(u)
 	}
+}
+
+// trimURL cuts a urlRe match to the URL itself. It drops everything from a
+// closing bracket the URL did not open, which belongs to a Markdown link or to
+// the sentence, and then trailing punctuation and Markdown markers. before is
+// the text leading up to the match. An underscore is common in URLs, so a
+// trailing one is dropped only when an underscore also directly precedes the
+// URL.
+func trimURL(before, match string) string {
+	scheme := strings.Index(match, "://") + len("://")
+	rest := match[scheme:]
+	round, square := 0, 0
+scan:
+	for i, c := range rest {
+		switch c {
+		case '(':
+			round++
+		case ')':
+			round--
+		case '[':
+			square++
+		case ']':
+			square--
+		}
+		if round < 0 || square < 0 {
+			rest = rest[:i]
+			break scan
+		}
+	}
+	const markers = "*|~"
+	opening := before[len(strings.TrimRight(before, markers+"_")):]
+	cutset := ".,!?;:'" + markers
+	if strings.Contains(opening, "_") {
+		cutset += "_"
+	}
+	return match[:scheme] + strings.TrimRight(rest, cutset)
 }

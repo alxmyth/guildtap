@@ -24,7 +24,7 @@ type env struct {
 
 // newEnv starts the server unstarted first so the handler can learn the
 // listen address for its Host check.
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, configure ...func(*Server)) *env {
 	t.Helper()
 	e := &env{state: "ok"}
 	e.h = hub.New(hub.Options{BufferSize: 8, MaxAge: time.Minute, QueueSize: 32})
@@ -32,7 +32,10 @@ func newEnv(t *testing.T) *env {
 	s := New(e.h, known, func() Health {
 		return Health{Schema: 1, BootID: e.h.BootID(), State: e.state, Subscribers: e.h.SubscriberCount()}
 	})
-	s.PingInterval = 50 * time.Millisecond
+	s.pingInterval = 50 * time.Millisecond
+	for _, f := range configure {
+		f(s)
+	}
 	e.srv = httptest.NewUnstartedServer(nil)
 	handler, err := s.Handler(e.srv.Listener.Addr().String())
 	if err != nil {
@@ -128,8 +131,9 @@ func TestEventsHandshakeAndLive(t *testing.T) {
 		BootID   string `json:"bootId"`
 		Replayed int    `json:"replayed"`
 		Gap      bool   `json:"gap"`
+		Cursor   string `json:"cursor"`
 	}
-	if frames[1].event != "status" || frames[1].id != "" || json.Unmarshal([]byte(frames[1].data), &st) != nil || st.State != "ok" || st.BootID != e.h.BootID() {
+	if frames[1].event != "status" || frames[1].id != "" || json.Unmarshal([]byte(frames[1].data), &st) != nil || st.State != "ok" || st.BootID != e.h.BootID() || st.Cursor != e.h.BootID()+"-0" {
 		t.Fatalf("status frame = %+v", frames[1])
 	}
 	e.h.PublishMessage(msg("m1", "r1"))
@@ -280,11 +284,7 @@ func waitNoSubscribers(t *testing.T, e *env, within time.Duration) {
 }
 
 func TestStalledClientHitsWriteDeadline(t *testing.T) {
-	old := writeTimeout
-	writeTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { writeTimeout = old })
-
-	e := newEnv(t)
+	e := newEnv(t, func(s *Server) { s.writeTimeout = 200 * time.Millisecond })
 	resp := get(t, e, "/events", nil)
 	readFrames(t, bufio.NewReader(resp.Body), 2)
 
@@ -392,27 +392,5 @@ func TestHandlerRejectsBadListen(t *testing.T) {
 		if _, err := s.Handler(listen); err == nil {
 			t.Errorf("Handler(%q) err = nil", listen)
 		}
-	}
-}
-
-func TestNonPositivePingIntervalUsesDefault(t *testing.T) {
-	e := newEnv(t)
-	s := New(e.h, func(string) bool { return true }, func() Health { return Health{State: "ok"} })
-	s.PingInterval = 0
-	h, err := s.Handler(e.srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/events", nil)
-	req.Host = e.srv.Listener.Addr().String()
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if fs := readFrames(t, bufio.NewReader(resp.Body), 2); len(fs) != 2 || fs[1].event != "status" {
-		t.Fatalf("handshake = %+v", fs)
 	}
 }

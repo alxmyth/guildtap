@@ -18,11 +18,11 @@ const schema1Message = `{
   "latencyMs":0,"replayed":false,
   "guild":{"id":"g1","name":"Guild"},"channel":{"id":"c1","name":"Channel"},
   "author":{"id":"a1","name":"Author","bot":false},"content":"hello","contentText":"hello",
-  "embeds":[{"title":"Offer","url":"https://example.com/item?offer=a%2Bb&source=s1","description":"details","fields":[{"name":"build","value":"yes"}],"footer":"source"},
+  "embeds":[{"title":"Release","url":"https://example.com/build?ref=a%2Bb&step=s1","description":"details","fields":[{"name":"status","value":"done"}],"footer":"source"},
     {"title":"","url":"","description":"","fields":[],"footer":""}],
-  "components":[{"label":"Open","url":"https://example.com/item?offer=a%2Bb&source=s1"}],
-  "attachments":[{"filename":"build.txt","url":"https://example.com/file?key=x%2Fy","contentType":"text/plain"}],
-  "links":["https://example.com/item?offer=a%2Bb&source=s1","https://example.com/file?key=x%2Fy"],
+  "components":[{"label":"Open","url":"https://example.com/build?ref=a%2Bb&step=s1"}],
+  "attachments":[{"filename":"notes.txt","url":"https://example.com/file?key=x%2Fy","contentType":"text/plain"}],
+  "links":["https://example.com/build?ref=a%2Bb&step=s1","https://example.com/file?key=x%2Fy"],
   "mentions":{"roles":[{"id":"r1","name":"Role"}],"everyone":false},
   "referencedMessage":{"messageId":"parent","content":"previous"},"matchedRules":["r1"]
 }`
@@ -83,7 +83,7 @@ func TestSchema1WireContract(t *testing.T) {
 	if len(initial) != 2 || initial[0] != (frame{event: "retry", data: "500"}) || initial[1].event != "status" || initial[1].id != "" {
 		t.Fatalf("schema-1 handshake frames = %+v", initial)
 	}
-	assertSchemaJSON(t, initial[1].data, `{"schema":1,"type":"status","state":"ok","bootId":"`+e.h.BootID()+`","gap":false,"replayed":0}`)
+	assertSchemaJSON(t, initial[1].data, `{"schema":1,"type":"status","state":"ok","bootId":"`+e.h.BootID()+`","gap":false,"replayed":0,"cursor":"`+e.h.BootID()+`-0"}`)
 
 	var message event.Message
 	if err := json.Unmarshal([]byte(schema1Message), &message); err != nil {

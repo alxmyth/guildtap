@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/alxmyth/guildtap/event"
@@ -32,9 +31,12 @@ type Options struct {
 	BufferSize int           // replay buffer length (default 200)
 	MaxAge     time.Duration // never replay events older than this (default 60s)
 	QueueSize  int           // per-subscriber queue (default 256)
-	EventsLog  io.Writer     // optional JSONL sink
-	Logger     *slog.Logger
-	Now        func() time.Time
+	// EventsLog is an optional JSONL sink. Lines are written outside the hub
+	// lock, so a slow disk does not stall subscribers; concurrent publishers
+	// can therefore write them out of id order.
+	EventsLog io.Writer
+	Logger    *slog.Logger
+	Now       func() time.Time
 }
 
 // Filter limits message delivery to events matching any listed rule.
@@ -46,20 +48,19 @@ type Filter struct {
 // ReplayInfo describes what a Subscribe call replayed.
 type ReplayInfo struct {
 	Replayed int
-	Gap      bool // Last-Event-ID could not be fully honoured
+	Gap      bool   // Last-Event-ID could not be fully honoured
+	Cursor   string // ID of the newest event when the subscription began
 }
 
 // Subscriber receives Items on C until Unsubscribe or overflow closes it.
 type Subscriber struct {
-	C          <-chan Item
-	ch         chan Item // the hub's send and close end of C
-	filter     map[string]bool
-	overflowed atomic.Bool
+	C      <-chan Item
+	ch     chan Item // the hub's send and close end of C
+	filter map[string]bool
 }
 
-// Overflowed reports whether the hub evicted this subscriber.
-func (s *Subscriber) Overflowed() bool { return s.overflowed.Load() }
-
+// Hub fans events out to subscribers and keeps a short replay buffer. It is
+// safe for concurrent use.
 type Hub struct {
 	bootID    string
 	opts      Options
@@ -69,7 +70,7 @@ type Hub struct {
 	seq   uint64
 	buf   []Item // replay buffer in seq order; store trims the oldest from the front
 	seen  map[string]struct{}
-	order []string // dedup LRU order
+	order []string // keys of seen, oldest first; a duplicate does not refresh its place
 	subs  map[*Subscriber]struct{}
 
 	logMu sync.Mutex
@@ -77,6 +78,11 @@ type Hub struct {
 
 const dedupSize = 1000
 
+// replayHeadroom is how many queue slots a replay leaves free, so live events
+// that arrive while a client is still reading the replay do not evict it.
+const replayHeadroom = 16
+
+// New returns a hub with a fresh boot ID and an empty buffer.
 func New(o Options) *Hub {
 	if o.BufferSize == 0 {
 		o.BufferSize = 200
@@ -96,7 +102,7 @@ func New(o Options) *Hub {
 	return &Hub{
 		bootID:    newBootID(),
 		opts:      o,
-		replayCap: max(o.QueueSize-16, 1),
+		replayCap: max(o.QueueSize-replayHeadroom, 1),
 		seen:      map[string]struct{}{},
 		subs:      map[*Subscriber]struct{}{},
 	}
@@ -177,6 +183,7 @@ func (h *Hub) Subscribe(lastEventID string, f Filter) (*Subscriber, ReplayInfo) 
 	if lastEventID != "" {
 		info = h.replay(s, lastEventID)
 	}
+	info.Cursor = h.id(h.seq)
 	h.subs[s] = struct{}{}
 	return s, info
 }
@@ -191,7 +198,7 @@ func (h *Hub) Unsubscribe(s *Subscriber) {
 	}
 }
 
-// SubscriberCount is for /health.
+// SubscriberCount returns the number of registered subscribers.
 func (h *Hub) SubscriberCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -202,8 +209,10 @@ func (h *Hub) SubscriberCount() int {
 
 func (h *Hub) next() Item {
 	h.seq++
-	return Item{Seq: h.seq, ID: fmt.Sprintf("%s-%d", h.bootID, h.seq), At: h.opts.Now()}
+	return Item{Seq: h.seq, ID: h.id(h.seq), At: h.opts.Now()}
 }
+
+func (h *Hub) id(seq uint64) string { return fmt.Sprintf("%s-%d", h.bootID, seq) }
 
 func (h *Hub) remember(id string) {
 	h.seen[id] = struct{}{}
@@ -241,7 +250,6 @@ func (h *Hub) fanOut(it Item) {
 		select {
 		case s.ch <- it:
 		default:
-			s.overflowed.Store(true)
 			delete(h.subs, s)
 			close(s.ch)
 			h.opts.Logger.Warn("hub: subscriber evicted (queue full)")
@@ -251,7 +259,7 @@ func (h *Hub) fanOut(it Item) {
 
 func (h *Hub) replay(s *Subscriber, lastEventID string) ReplayInfo {
 	boot, after, ok := ParseID(lastEventID)
-	if !ok || boot != h.bootID {
+	if !ok || boot != h.bootID || after > h.seq {
 		return ReplayInfo{Gap: true}
 	}
 	info := ReplayInfo{}
@@ -292,6 +300,7 @@ func (h *Hub) appendLog(v any) {
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
+		h.opts.Logger.Warn("hub: events log encoding failed", "err", err)
 		return
 	}
 	h.logMu.Lock()

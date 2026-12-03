@@ -29,7 +29,7 @@ All identifiers and timestamps in the examples below are synthetic.
 retry: 500
 
 event: status
-data: {"bootId":"abc123","gap":false,"replayed":0,"schema":1,"state":"ok","type":"status"}
+data: {"schema":1,"type":"status","state":"ok","bootId":"abc123","gap":false,"replayed":0,"cursor":"abc123-41"}
 ```
 
 After that, each frame has an `id: <bootId>-<seq>` line and is `event: message` (a message, below) or `event: status` (a change of the overall state), and is flushed as soon as it is published. This message example shows selected payload fields; the full schema follows below:
@@ -45,9 +45,13 @@ A frame that cannot be written within 10 s (a client that has stopped reading) e
 
 **Replay.** With a `Last-Event-ID` from the current boot, the events after it that are still buffered (the last `api.replayBufferSize`, default 200) and younger than `api.replayMaxAge` (default 60 s) are sent first, oldest first, filtered by `rules` like live events.
 Replayed message events carry `"replayed": true`, and `replayed` in the first status frame counts the events replayed.
-`gap: true` means some events may have been lost: the ID is not from this boot, events fell out of the buffer or aged past `replayMaxAge`, or more than 240 were due, of which only the newest 240 are replayed.
+`gap: true` means some events may have been lost: the ID was not issued by this boot, events fell out of the buffer or aged past `replayMaxAge`, or more than 240 were due, of which only the newest 240 are replayed.
 Replay never survives a restart: each start has a new `bootId` and an empty buffer, so a `bootId` different from the last one you saw means the service restarted.
 Without `Last-Event-ID` nothing is replayed and `gap` is false.
+
+`cursor` in the first status frame is the newest event ID when the connection was made.
+A client that receives no event should reconnect with it as `Last-Event-ID`; otherwise a message published in between is missed without a `gap`.
+When `replayed` is above zero, use the ID of the last event actually received instead: the replayed events end at or before `cursor`.
 
 **Overflow.** If 256 events queue up unread for one client, the server sends `event: overflow` with `{"lastId":"<last delivered id>"}` and ends the stream.
 Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it is still buffered and younger than `replayMaxAge`.
@@ -59,22 +63,28 @@ Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it i
 | `id` | `<bootId>-<seq>`, the same as the frame's `id:` line; `seq` is arrival order, not creation order |
 | `messageId` | Discord message ID |
 | `createdAt` | When Discord created the message (from its ID) |
-| `receivedAt` | When the decoded gateway dispatch reached the watcher; after source decompression and its decoded queue |
+| `receivedAt` | When the decoded gateway dispatch reached Guildtap; after source decompression and its decoded queue |
 | `latencyMs` | `receivedAt − createdAt`; cross-clock diagnostic message age, potentially negative, rather than service delivery latency |
 | `replayed` | `true` on replayed copies |
 | `guild`, `channel` | `{id, name}` |
 | `author` | `{id, name, bot}` |
-| `content`, `contentText` | Raw Discord markup, and the same with role, user and channel mentions replaced by names |
+| `content`, `contentText` | Raw Discord markup, and the same with role, user and channel mentions replaced by names. Text in Components V2 text displays and in forwarded messages is not decoded: such messages arrive with these fields empty, and rule patterns cannot match that text |
 | `embeds` | `[{title, url, description, fields: [{name, value}], footer}]`; `url` is empty unless it is http(s) |
-| `components` | Link buttons with an http(s) URL, flattened: `[{label, url}]` |
+| `components` | Link buttons with an http(s) URL, including those beside a section, flattened: `[{label, url}]` |
 | `attachments` | `[{filename, url, contentType}]`; `url` is empty unless it is http(s) |
-| `links` | Every http(s) URL from the content, embeds, buttons and attachments, deduplicated in first-seen order; other schemes are dropped |
+| `links` | http(s) URLs from the content, embed URLs, descriptions and field values, link buttons and attachments, deduplicated in first-seen order; other schemes are dropped. Embed titles, field names, footers and the replied-to message are not scanned (see below) |
 | `mentions` | `{roles: [{id, name}], everyone}` |
 | `referencedMessage` | `{messageId, content}` of the message replied to, or `null` |
 | `matchedRules` | Names of the config rules that matched |
 | `schema` | `1`; fields are only ever added, and a breaking change bumps it |
 
+URLs in free text are found by pattern.
+Trailing punctuation, Markdown emphasis and spoiler markers (`*`, `~`, `|`, and `_` when one also directly precedes the URL) and unbalanced closing brackets are cut off, so a URL that really ends in one of these loses it.
+Treat every URL as untrusted input, and parse it before use.
+
 **Status events** (`type: "status"`): `{schema, type, id, at, state, previous, reasons: [{guildId, reason}], since}`, sent on every change of the overall state; `since` equals `at`.
+
+All timestamps are in UTC.
 
 ## `GET /health`
 
@@ -83,8 +93,8 @@ JSON, `200` when `state` is `ok` and `503` otherwise, with the same body either 
 | Field | Meaning |
 |---|---|
 | `schema`, `bootId` | As in events |
-| `state`, `since`, `reasons` | Overall state, when it was entered, and why it is not `ok`, as `[{guildId, reason}]` |
-| `guilds` | Per guild ID: `{state, reason, lastFrame, lastHeartbeatAck}`, without `reason` when there is none |
+| `state`, `since`, `reasons` | Overall state, when it was entered, and why it is not `ok`, as `[{guildId, reason}]`; when Chrome is unreachable, the only entry has an empty `guildId` |
+| `guilds` | Per guild ID: `{state, reason, lastFrame, lastHeartbeatAck}`, without `reason` when there is none; `lastFrame` and `lastHeartbeatAck` are `0001-01-01T00:00:00Z` before the first one |
 | `channels` | Channels observed since this process started: `{lastMessageId, lastMessageAt}`; `lastMessageAt` is capture receipt time, not Discord creation time |
 | `latencyMsRecent` | The last 20 `latencyMs` values |
 | `subscribers` | Connected `/events` clients |
@@ -113,7 +123,7 @@ Per guild, `state` is one of `connecting`, `ok`, `reconnecting`, `degraded` or `
 
 `needs_user` does not clear on its own: it lasts until Guildtap restarts.
 Fix the cause, then restart the service (`launchctl kickstart -k gui/$(id -u)/com.guildtap` under the launch agent).
-Its guild reasons are:
+Its guild reasons, below, are fixed values. The reasons of other states are diagnostic text that may change:
 
 | Reason | Meaning |
 |---|---|
@@ -125,7 +135,7 @@ Its guild reasons are:
 
 - Dedup on `messageId`: replays and reconnects can repeat events.
 - Check `createdAt` against your own staleness threshold before acting.
-- Treat the watcher as `down` when `/health` cannot be reached.
+- Treat Guildtap as `down` when `/health` cannot be reached.
 
 ## Go packages
 

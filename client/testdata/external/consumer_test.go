@@ -15,18 +15,18 @@ import (
 )
 
 func TestPublicSubscription(t *testing.T) {
-	const link = "https://example.com/item?offer=a%2Bb&source=s1"
+	const link = "https://example.com/build?ref=a%2Bb&step=s1"
 	// Alias and primary types must compose in consumer-owned values, including
 	// every published nested type, without an internal-package import.
 	message := event.Message{
 		Schema: client.Schema, Type: "message", ID: "boot-1", MessageID: "m1",
 		Guild: client.Ref{ID: "g1"}, Channel: event.Ref{ID: "c1"},
 		Author:      client.Author{ID: "a1", Bot: true},
-		Embeds:      []client.Embed{{URL: link, Fields: []client.Field{{Name: "build", Value: "yes"}}}},
+		Embeds:      []client.Embed{{URL: link, Fields: []client.Field{{Name: "status", Value: "done"}}}},
 		Components:  []event.Link{{Label: "Open", URL: link}},
-		Attachments: []client.Attachment{{Filename: "build.txt", URL: link}},
+		Attachments: []client.Attachment{{Filename: "notes.txt", URL: link}},
 		Links:       []string{link}, Mentions: client.Mentions{Roles: []event.Ref{{ID: "r1"}}},
-		ReferencedMessage: &client.Referenced{MessageID: "parent"}, MatchedRules: []string{"build"},
+		ReferencedMessage: &client.Referenced{MessageID: "parent"}, MatchedRules: []string{"release"},
 	}
 	var alias client.Message = message
 	var status event.Status = client.Status{Reasons: []client.Reason{{GuildID: "g1", Reason: "stale"}}}
@@ -44,7 +44,7 @@ func TestPublicSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/events" || r.URL.Query().Get("existing") != "yes" || r.URL.Query().Get("rules") != "build" {
+		if r.URL.Path != "/events" || r.URL.Query().Get("existing") != "yes" || r.URL.Query().Get("rules") != "release" {
 			t.Error("subscription URL or rule selection changed")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -53,7 +53,7 @@ func TestPublicSubscription(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
-	c, err := client.New(client.Options{URL: srv.URL + "/events?existing=yes", Rules: []string{"build"}})
+	c, err := client.New(client.Options{URL: srv.URL + "/events?existing=yes", Rules: []string{"release"}})
 	if err != nil {
 		t.Fatal(err)
 	}
