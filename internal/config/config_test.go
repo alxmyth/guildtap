@@ -145,6 +145,7 @@ func TestLoadRejects(t *testing.T) {
     channelIds: ["999"]
     pattern: x`, "rules[1].channelIds"},
 		{"guild name", `watch: [{guildId: "My Server", channelIds: ["2"]}]`, "watch[0].guildId"},
+		{"direct messages", `watch: [{guildId: "@me", channelIds: ["2"]}]`, "watch[0].guildId"},
 		{"channel URL", `watch: [{guildId: "1", channelIds: ["https://discord.com/channels/1/2"]}]`, "watch[0].channelIds"},
 		{"empty channel", `watch: [{guildId: "1", channelIds: [""]}]`, "watch[0].channelIds"},
 		{"author name", minimal + `  - name: other

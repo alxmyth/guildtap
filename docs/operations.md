@@ -11,7 +11,7 @@ keys. See the [example configuration](../guildtap.example.yaml).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `watch[].guildId` | required | A server to watch; at most 4 |
+| `watch[].guildId` | required | A server to watch; at most 4. Direct messages (`@me`) are not supported. |
 | `watch[].channelIds` | required | Channels to watch. List each channel once. Guildtap opens the server tab on the first channel in the list. |
 | `rules[].name` | required | Tag added to matching messages: lowercase letters, digits and `-` |
 | `rules[].channelIds` | | Match messages in any of these watched channels |
