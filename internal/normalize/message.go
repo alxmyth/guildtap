@@ -253,6 +253,10 @@ func (l *linkSet) addAll(text string) {
 func trimURL(before, match string) string {
 	scheme := strings.Index(match, "://") + len("://")
 	rest := match[scheme:]
+	if strings.HasSuffix(before, "'") {
+		// The URL is quoted, so the next quote is not part of it.
+		rest, _, _ = strings.Cut(rest, "'")
+	}
 	round, square := 0, 0
 scan:
 	for i, c := range rest {
