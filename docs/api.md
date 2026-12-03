@@ -104,8 +104,8 @@ Overall `state`:
 | State | Meaning |
 |---|---|
 | `down` | Chrome is unreachable, or every guild has been reconnecting for over 2 minutes |
+| `needs_user` | A guild needs a person, for example a watched channel or guild disappeared; reported even before any guild has connected |
 | `starting` | No guild has connected since the process started |
-| `needs_user` | A guild needs a person, for example a watched channel or guild disappeared |
 | `degraded` | Some guild is `connecting`, `reconnecting` or `degraded`; recovery is automatic |
 | `ok` | Every configured guild's gateway session satisfies the readiness/liveness checks |
 

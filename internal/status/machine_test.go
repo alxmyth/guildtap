@@ -143,6 +143,20 @@ func TestDegradedReloadWithoutReadyKeepsRecovering(t *testing.T) {
 	}
 }
 
+func TestNeedsUserBeforeFirstReady(t *testing.T) {
+	h := newHarness(t, "g1", "g2")
+	h.m.Tick()
+	h.m.NeedsUser("g1", "unsupported_gateway")
+	h.m.NeedsUser("g2", "unsupported_gateway")
+	h.m.Tick()
+	if h.overall() != NeedsUser {
+		t.Fatalf("overall = %s, want needs_user", h.overall())
+	}
+	if len(h.trans) != 1 || h.trans[0].State != NeedsUser || h.trans[0].Previous != string(Starting) {
+		t.Fatalf("transitions = %+v", h.trans)
+	}
+}
+
 func TestNeedsUserPersistsUntilRestart(t *testing.T) {
 	h := newHarness(t, "g1")
 	h.up("g1")

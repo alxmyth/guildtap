@@ -311,11 +311,13 @@ func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 		anyNotOK = true
 		reasons = append(reasons, event.Reason{GuildID: id, Reason: g.reason})
 	}
-	if !anyReady {
-		return Starting, reasons
-	}
+	// NeedsUser comes before Starting: a condition such as
+	// unsupported_gateway is raised before any READY and never clears.
 	if anyNeedsUser {
 		return NeedsUser, reasons
+	}
+	if !anyReady {
+		return Starting, reasons
 	}
 	if !m.allReconnect.IsZero() && now.Sub(m.allReconnect) >= downAfter {
 		return Down, reasons
