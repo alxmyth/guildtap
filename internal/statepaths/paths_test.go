@@ -69,3 +69,19 @@ func TestDataDirKeepsLegacyOnInspectionError(t *testing.T) {
 		t.Fatalf("DataDir() = %q, want inaccessible legacy path %q", got, legacy)
 	}
 }
+
+func TestExpandHome(t *testing.T) {
+	home := filepath.FromSlash("/home/u")
+	for in, want := range map[string]string{
+		"~":      home,
+		"~/a/b":  filepath.Join(home, "a", "b"),
+		"/abs":   "/abs",
+		"rel":    "rel",
+		"~other": "~other",
+		"a/~/b":  "a/~/b",
+	} {
+		if got := ExpandHome(in, home); got != want {
+			t.Errorf("ExpandHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

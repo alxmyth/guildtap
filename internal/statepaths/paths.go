@@ -4,7 +4,20 @@ package statepaths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+// ExpandHome replaces a leading "~" or "~/" in p with home. Other forms,
+// such as "~user", are returned unchanged.
+func ExpandHome(p, home string) string {
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
 
 // DataDir uses the original data directory whenever it cannot be confirmed
 // absent. Keeping it first avoids silently changing Chrome profiles, including

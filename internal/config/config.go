@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/alxmyth/guildtap/internal/statepaths"
@@ -68,16 +67,6 @@ type Log struct {
 
 var ruleName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-func expandHome(p, home string) string {
-	if p == "~" {
-		return home
-	}
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(home, p[2:])
-	}
-	return p
-}
-
 // Load reads, defaults and validates a config file.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -125,14 +114,14 @@ func (c *Config) applyDefaults(home string) {
 	if c.Browser.ProfileDir == "" {
 		c.Browser.ProfileDir = statepaths.CaptureProfile(home)
 	}
-	c.Browser.ProfileDir = expandHome(c.Browser.ProfileDir, home)
+	c.Browser.ProfileDir = statepaths.ExpandHome(c.Browser.ProfileDir, home)
 	if c.Browser.DebugPort == 0 {
 		c.Browser.DebugPort = DefaultDebugPort
 	}
 	if c.Log.EventsFile == "" {
 		c.Log.EventsFile = filepath.Join(dataDir, "events.jsonl")
 	}
-	c.Log.EventsFile = expandHome(c.Log.EventsFile, home)
+	c.Log.EventsFile = statepaths.ExpandHome(c.Log.EventsFile, home)
 }
 
 func (c *Config) validate() error {
