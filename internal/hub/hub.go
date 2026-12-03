@@ -96,7 +96,7 @@ func New(o Options) *Hub {
 		o.Logger = slog.Default()
 	}
 	return &Hub{
-		bootID:    newBootID(o.Now),
+		bootID:    newBootID(),
 		opts:      o,
 		replayCap: max(o.QueueSize-16, 1),
 		seen:      map[string]struct{}{},
@@ -104,13 +104,11 @@ func New(o Options) *Hub {
 	}
 }
 
-// newBootID returns 6 random hex digits, or the low 24 bits of the start
-// time in hex if the random source fails, so IDs still differ across boots.
-func newBootID(now func() time.Time) string {
+// newBootID returns 6 random hex digits. crypto/rand.Read never returns an
+// error since Go 1.24, so there is no fallback.
+func newBootID() string {
 	b := make([]byte, 3)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%06x", now().UnixNano()&0xffffff)
-	}
+	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
