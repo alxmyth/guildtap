@@ -20,13 +20,11 @@ import (
 
 // Item is one delivered event: exactly one of Event or Status is set.
 type Item struct {
-	Seq      uint64
-	ID       string
-	At       time.Time
-	Replayed bool
-	Rules    []string
-	Event    *event.Message
-	Status   *event.Status
+	Seq    uint64
+	ID     string
+	At     time.Time
+	Event  *event.Message
+	Status *event.Status
 }
 
 // Options configures New. Zero values take the defaults noted.
@@ -141,7 +139,6 @@ func (h *Hub) PublishMessage(e event.Message) bool {
 	it := h.next()
 	e.ID = it.ID
 	it.Event = &e
-	it.Rules = e.MatchedRules
 	h.store(it)
 	h.fanOut(it)
 	h.mu.Unlock()
@@ -228,7 +225,7 @@ func (s *Subscriber) wants(it Item) bool {
 	if it.Status != nil || s.filter == nil {
 		return true
 	}
-	for _, r := range it.Rules {
+	for _, r := range it.Event.MatchedRules {
 		if s.filter[r] {
 			return true
 		}
@@ -278,7 +275,6 @@ func (h *Hub) replay(s *Subscriber, lastEventID string) ReplayInfo {
 		pending = pending[len(pending)-h.replayCap:]
 	}
 	for _, it := range pending {
-		it.Replayed = true
 		if it.Event != nil {
 			e := *it.Event
 			e.Replayed = true
