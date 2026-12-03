@@ -100,9 +100,6 @@ func (g *guildRun) message(d gateway.Dispatch) {
 		return
 	}
 	e.MatchedRules = g.r.rules.Match(&e)
-	if e.MatchedRules == nil {
-		e.MatchedRules = []string{} // consumers get [], never null
-	}
 	if !g.r.hub.PublishMessage(e) {
 		return // already published from another window
 	}
