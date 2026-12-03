@@ -63,6 +63,7 @@ func TestActRejectsMissingBindingAndUnsafeOptions(t *testing.T) {
 		{"--queue", "0"}, {"--queue", "257"},
 		{"--max-age", "0s"}, {"--timeout", "-1s"}, {"--cooldown", "0s"},
 		{"--profile", ""}, {"unexpected"},
+		{"--rules", " , "}, {"--rules", " "}, {"--rules", ","},
 	} {
 		t.Run(strings.Join(flags, " "), func(t *testing.T) {
 			if _, err := parseActOptions(append(validActArgs(), flags...)); err == nil {

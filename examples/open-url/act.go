@@ -68,6 +68,10 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err := validateActorEndpoint(o.events); err != nil {
 		return o, err
 	}
+	if o.rules != "" && len(splitRules(o.rules)) == 0 {
+		// Selecting nothing must not widen to every event.
+		return o, errors.New("open-url: --rules names no rule")
+	}
 	if o.queue < 1 || o.queue > 256 {
 		return o, errors.New("open-url: --queue must be in 1-256")
 	}
