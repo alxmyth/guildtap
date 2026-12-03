@@ -173,6 +173,19 @@ func TestMessageRejectsNonHTTPLinks(t *testing.T) {
 	if len(e.Components) != 0 {
 		t.Errorf("components = %+v", e.Components)
 	}
+	var embedURLs, attachmentURLs []string
+	for _, em := range e.Embeds {
+		embedURLs = append(embedURLs, em.URL)
+	}
+	for _, a := range e.Attachments {
+		attachmentURLs = append(attachmentURLs, a.URL)
+	}
+	if !slices.Equal(embedURLs, []string{"", "", "https://ok.example/"}) {
+		t.Errorf("embed urls = %q", embedURLs)
+	}
+	if !slices.Equal(attachmentURLs, []string{"", ""}) || e.Attachments[1].Filename != "b" {
+		t.Errorf("attachments = %+v", e.Attachments)
+	}
 }
 
 func TestMessageTrimsTrailingPunctuation(t *testing.T) {

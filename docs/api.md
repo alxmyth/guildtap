@@ -65,9 +65,9 @@ Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it i
 | `guild`, `channel` | `{id, name}` |
 | `author` | `{id, name, bot}` |
 | `content`, `contentText` | Raw Discord markup, and the same with role, user and channel mentions replaced by names |
-| `embeds` | `[{title, url, description, fields: [{name, value}], footer}]` |
+| `embeds` | `[{title, url, description, fields: [{name, value}], footer}]`; `url` is empty unless it is http(s) |
 | `components` | Link buttons with an http(s) URL, flattened: `[{label, url}]` |
-| `attachments` | `[{filename, url, contentType}]` |
+| `attachments` | `[{filename, url, contentType}]`; `url` is empty unless it is http(s) |
 | `links` | Every http(s) URL from the content, embeds, buttons and attachments, deduplicated in first-seen order; other schemes are dropped |
 | `mentions` | `{roles: [{id, name}], everyone}` |
 | `referencedMessage` | `{messageId, content}` of the message replied to, or `null` |
