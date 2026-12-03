@@ -69,7 +69,7 @@ type Hub struct {
 
 	mu    sync.Mutex
 	seq   uint64
-	buf   []Item // ring, oldest first after wrap handled by seq ordering
+	buf   []Item // replay buffer in seq order; store trims the oldest from the front
 	seen  map[string]struct{}
 	order []string // dedup LRU order
 	subs  map[*Subscriber]struct{}
