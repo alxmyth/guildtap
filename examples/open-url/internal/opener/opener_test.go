@@ -88,7 +88,9 @@ func (f *fakeChrome) Close() error {
 }
 
 func (f *fakeChrome) Exited() <-chan struct{} { return f.exited }
-func (f *fakeChrome) ExitErr() error          { return errors.New("exit status 1") }
+
+// ExitStatus is a clean exit's, as when the user quits Chrome.
+func (f *fakeChrome) ExitStatus() string { return "exit status 0" }
 
 func makeOpener(t *testing.T, f *fakeChrome) *Opener {
 	t.Helper()
@@ -220,6 +222,18 @@ func TestWindowLossIsFatal(t *testing.T) {
 	}
 	if err := o.Open(context.Background(), "https://example.com/"); err == nil {
 		t.Fatal("lost window was reused")
+	}
+}
+
+// Chrome quitting on its own, even cleanly, stops the opener with an error
+// that says how it exited.
+func TestChromeExitIsFatal(t *testing.T) {
+	f := newFakeChrome()
+	o := makeOpener(t, f)
+	f.closeOnce.Do(func() { close(f.exited) })
+	wait(t, o.Done())
+	if o.Err() == nil || !strings.Contains(o.Err().Error(), "Chrome exited unexpectedly: exit status 0") {
+		t.Fatalf("Chrome exit: err = %v, want its exit status", o.Err())
 	}
 }
 

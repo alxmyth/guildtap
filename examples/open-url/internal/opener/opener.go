@@ -40,7 +40,7 @@ type chrome interface {
 	BringToFront(context.Context, *browser.Window) error
 	Close() error
 	Exited() <-chan struct{}
-	ExitErr() error
+	ExitStatus() string
 }
 
 // Opener owns one warm browser window. A successful first Open fixes its URL
@@ -112,7 +112,7 @@ func newWithChrome(ctx context.Context, b chrome) (*Opener, error) {
 	go func() {
 		select {
 		case <-b.Exited():
-			o.stop(fmt.Errorf("opener: Chrome exited unexpectedly: %v", b.ExitErr()))
+			o.stop(fmt.Errorf("opener: Chrome exited unexpectedly: %s", b.ExitStatus()))
 		case <-lifetime.Done():
 			o.stop(nil)
 		}
