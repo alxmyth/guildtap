@@ -20,14 +20,9 @@ import (
 func runRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
-	debug := fs.Bool("debug", false, "debug logging")
 	logPath := fs.String("log-file", "", fmt.Sprintf("write the log to this file instead of stderr, moving it to <file>.1 at %d MiB", logMaxBytes>>20))
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	level := slog.LevelInfo
-	if *debug {
-		level = slog.LevelDebug
 	}
 	// launchd never rotates the agent's stderr file, and this log gains a
 	// line per message, so the agent is given a --log-file that run rotates.
@@ -43,7 +38,7 @@ func runRun(args []string) error {
 		defer logFile.Close()
 		logOut = logFile
 	}
-	log := slog.New(slog.NewJSONHandler(logOut, &slog.HandlerOptions{Level: level}))
+	log := slog.New(slog.NewJSONHandler(logOut, nil))
 	slog.SetDefault(log)
 
 	cfg, err := config.Load(*cfgPath)

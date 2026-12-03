@@ -57,8 +57,8 @@ func newLoggedRunner(t *testing.T, cfg *config.Config, log *slog.Logger) (*Runne
 	return r, sub
 }
 
-// capturedRunner is a test Runner whose log is captured at debug level, as
-// JSON, the way `run --debug` writes it.
+// capturedRunner is a test Runner whose log is captured at every level, as
+// JSON, so a test sees any record that could reach the run log.
 func capturedRunner(t *testing.T) (*Runner, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
