@@ -139,7 +139,7 @@ type Status struct {
 // Replayed counts the buffered events queued before live delivery. Cursor is
 // the newest event id when the connection was made, so a consumer that then
 // receives nothing can still resume from it. While replayed events are pending
-// they are older than Cursor, and their own ids are the ones to resume from.
+// they are no newer than Cursor, and their own ids are the ones to resume from.
 type Connection struct {
 	Schema   int    `json:"schema"`
 	Type     string `json:"type"` // TypeStatus
