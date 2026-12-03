@@ -330,6 +330,8 @@ func TestHostGuardAcceptsListenHost(t *testing.T) {
 	}{
 		{"127.0.0.2:7777", []string{"127.0.0.2:7777", "127.0.0.2"}},
 		{"[::1]:7777", []string{"[::1]:7777", "[::1]"}},
+		// An IPv4-mapped address is IPv6 in a Host header, so bracketed.
+		{"[::ffff:127.0.0.2]:7777", []string{"[::ffff:127.0.0.2]:7777", "[::ffff:127.0.0.2]"}},
 	}
 	for _, c := range cases {
 		h, err := s.Handler(c.listen)

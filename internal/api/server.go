@@ -66,19 +66,20 @@ func (s *Server) Handler(listen string) (http.Handler, error) {
 	if port == "" || port == "0" {
 		return nil, fmt.Errorf("api: listen address %q needs a concrete port for the Host check", listen)
 	}
-	hosts := []string{"127.0.0.1", "localhost", "[::1]"}
+	hosts := []string{"127.0.0.1", "localhost", "::1"}
 	// Config accepts any loopback IP, such as 127.0.0.2, so clients that
 	// address the service by that IP must pass too. Only a loopback IP is
 	// added, which a rebinding page cannot make the browser send.
 	if ip := net.ParseIP(listenHost); ip != nil && ip.IsLoopback() {
-		if ip.To4() == nil {
-			hosts = append(hosts, "["+listenHost+"]")
-		} else {
-			hosts = append(hosts, listenHost)
-		}
+		hosts = append(hosts, listenHost)
 	}
 	allowed := map[string]bool{}
 	for _, host := range hosts {
+		// An IPv6 address, IPv4-mapped ones included, is bracketed in a
+		// Host header, with or without the port.
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
 		allowed[host] = true
 		allowed[host+":"+port] = true
 	}
