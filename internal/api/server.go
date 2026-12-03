@@ -68,10 +68,18 @@ func (s *Server) Handler(listen string) (http.Handler, error) {
 	}
 	hosts := []string{"127.0.0.1", "localhost", "::1"}
 	// Config accepts any loopback IP, such as 127.0.0.2, so clients that
-	// address the service by that IP must pass too. Only a loopback IP is
-	// added, which a rebinding page cannot make the browser send.
+	// address the service by that IP must pass too, in every form a client
+	// may write it: as configured, canonical, and for an IPv4 address both
+	// plain and IPv4-mapped (dotted and the hex form browsers normalize to).
+	// Only a loopback IP is added, which a rebinding page cannot make the
+	// browser send.
 	if ip := net.ParseIP(listenHost); ip != nil && ip.IsLoopback() {
-		hosts = append(hosts, listenHost)
+		hosts = append(hosts, listenHost, ip.String())
+		if v4 := ip.To4(); v4 != nil {
+			hosts = append(hosts,
+				"::ffff:"+v4.String(),
+				fmt.Sprintf("::ffff:%x:%x", uint16(v4[0])<<8|uint16(v4[1]), uint16(v4[2])<<8|uint16(v4[3])))
+		}
 	}
 	allowed := map[string]bool{}
 	for _, host := range hosts {

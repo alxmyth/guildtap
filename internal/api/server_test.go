@@ -328,10 +328,20 @@ func TestHostGuardAcceptsListenHost(t *testing.T) {
 		listen string
 		hosts  []string
 	}{
-		{"127.0.0.2:7777", []string{"127.0.0.2:7777", "127.0.0.2"}},
+		{"127.0.0.2:7777", []string{
+			"127.0.0.2:7777", "127.0.0.2",
+			"[::ffff:127.0.0.2]:7777", "[::ffff:7f00:2]:7777",
+		}},
 		{"[::1]:7777", []string{"[::1]:7777", "[::1]"}},
+		{"[0:0:0:0:0:0:0:1]:7777", []string{"[0:0:0:0:0:0:0:1]:7777", "[::1]:7777"}},
 		// An IPv4-mapped address is IPv6 in a Host header, so bracketed.
-		{"[::ffff:127.0.0.2]:7777", []string{"[::ffff:127.0.0.2]:7777", "[::ffff:127.0.0.2]"}},
+		// The socket is the plain IPv4 one, and browsers rewrite the
+		// mapped address to hex, so all three forms must pass.
+		{"[::ffff:127.0.0.2]:7777", []string{
+			"[::ffff:127.0.0.2]:7777", "[::ffff:127.0.0.2]",
+			"127.0.0.2:7777", "127.0.0.2",
+			"[::ffff:7f00:2]:7777", "[::ffff:7f00:2]",
+		}},
 	}
 	for _, c := range cases {
 		h, err := s.Handler(c.listen)
@@ -345,6 +355,32 @@ func TestHostGuardAcceptsListenHost(t *testing.T) {
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
 				t.Errorf("listen %q, Host %q: status = %d, want 200", c.listen, host, rec.Code)
+			}
+		}
+	}
+}
+
+func TestHostGuardIgnoresNonLoopbackListenHost(t *testing.T) {
+	s := New(hub.New(hub.Options{}), func(string) bool { return true }, func() Health { return Health{State: "ok"} })
+	cases := []struct {
+		listen string
+		hosts  []string
+	}{
+		{"192.168.1.5:7777", []string{"192.168.1.5:7777", "[::ffff:192.168.1.5]:7777", "[::ffff:c0a8:105]:7777"}},
+		{"[::ffff:10.0.0.1]:7777", []string{"[::ffff:10.0.0.1]:7777", "10.0.0.1:7777", "[::ffff:a00:1]:7777"}},
+	}
+	for _, c := range cases {
+		h, err := s.Handler(c.listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range c.hosts {
+			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			req.Host = host
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("listen %q, Host %q: status = %d, want 403", c.listen, host, rec.Code)
 			}
 		}
 	}
