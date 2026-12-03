@@ -1,5 +1,5 @@
-// Package status derives the watcher's health from gateway and browser
-// signals. It is pure: inputs and Tick, no I/O.
+// Package status derives Guildtap's health from gateway and browser signals.
+// It does no I/O: callers feed in signals and call Tick on a timer.
 package status
 
 import (
@@ -11,6 +11,7 @@ import (
 	"github.com/alxmyth/guildtap/event"
 )
 
+// GuildState is the reported state of one watched guild.
 type GuildState string
 
 const (
@@ -26,6 +27,7 @@ const (
 	NeedsUser = event.StateNeedsUser
 )
 
+// Overall is the state of the whole service.
 type Overall string
 
 const (
@@ -48,10 +50,13 @@ type guild struct {
 	socketOpen bool
 	ready      bool
 	everReady  bool
-	lastFrame  time.Time
+	lastFrame  time.Time // newest received frame, for display only
 	lastACK    time.Time
-	degraded   string // reason, "" when not degraded
-	needsUser  string // reason, "" when not set; never cleared
+	// livenessSince is when the guild last showed life or was given a fresh
+	// chance to: a frame, a READY or a reload. Silence is measured from it.
+	livenessSince time.Time
+	degraded      string // reason, "" when not degraded
+	needsUser     string // reason, "" when not set; never cleared
 	// pendingDegraded remembers a trigger until a Tick reports it, so a
 	// trigger cleared before the next Tick still starts the hold.
 	pendingDegraded string
@@ -63,6 +68,8 @@ type guild struct {
 	lastReload time.Time
 }
 
+// GuildSnapshot is one guild's part of a Snapshot. LastFrame and
+// LastHeartbeatACK are zero before the first one.
 type GuildSnapshot struct {
 	State            GuildState
 	Reason           string
@@ -71,6 +78,7 @@ type GuildSnapshot struct {
 	LastHeartbeatACK time.Time
 }
 
+// Snapshot is the state as of the last Tick.
 type Snapshot struct {
 	Overall Overall
 	Since   time.Time
@@ -82,20 +90,24 @@ type Snapshot struct {
 type Machine struct {
 	// tickMu serializes Tick, including its callback, so transitions are
 	// delivered in order. Inputs and Snapshot take only mu.
-	tickMu       sync.Mutex
-	mu           sync.Mutex
-	now          func() time.Time
-	onTransition func(event.Status)
-	guilds       map[string]*guild
-	ids          []string
-	chromeDown   bool
-	overall      Overall
-	since        time.Time
-	reasons      []event.Reason
-	allReconnect time.Time
+	tickMu               sync.Mutex
+	mu                   sync.Mutex
+	now                  func() time.Time
+	onTransition         func(event.Status)
+	guilds               map[string]*guild
+	ids                  []string
+	chromeDown           bool
+	overall              Overall
+	since                time.Time
+	reasons              []event.Reason
+	allReconnectingSince time.Time
 }
 
-func New(guildIDs []string, now func() time.Time, onTransition func(event.Status)) *Machine {
+// New returns a Machine for the given guilds, in the Starting state. Reported
+// times are in UTC, so they do not disclose the host's time zone. onTransition
+// may be nil; see Tick for what it may call.
+func New(guildIDs []string, clock func() time.Time, onTransition func(event.Status)) *Machine {
+	now := func() time.Time { return clock().UTC() }
 	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now(), reasons: []event.Reason{}}
 	for _, id := range guildIDs {
 		m.guilds[id] = &guild{reported: Connecting}
@@ -113,38 +125,46 @@ func (m *Machine) with(id string, f func(g *guild)) {
 	}
 }
 
+// SocketOpened marks the guild's gateway socket as open.
 func (m *Machine) SocketOpened(id string) { m.with(id, func(g *guild) { g.socketOpen = true }) }
 
+// SocketClosed marks the socket as closed; the guild then needs a new Ready.
 func (m *Machine) SocketClosed(id string) {
 	m.with(id, func(g *guild) { g.socketOpen, g.ready = false, false })
 }
 
-// Ready marks a READY or RESUMED dispatch.
+// Ready marks a READY or RESUMED dispatch. A pending reload stays scheduled,
+// because RESUMED does not prove that a lost subscription is back; the cost is
+// one redundant reload when a READY did restore it.
 func (m *Machine) Ready(id string) {
 	m.with(id, func(g *guild) {
 		g.ready, g.everReady, g.socketOpen = true, true, true
 		g.degraded = ""
-		g.lastFrame = m.now()
+		g.livenessSince = m.now()
 	})
 }
 
-// Frame records a gateway frame; an out-of-order older timestamp never moves
-// the liveness clock backwards.
+// Frame records a gateway frame received at the given time.
 func (m *Machine) Frame(id string, at time.Time) {
-	m.with(id, func(g *guild) {
-		if at.After(g.lastFrame) {
-			g.lastFrame = at
-		}
-	})
+	m.with(id, func(g *guild) { g.frame(at.UTC()) })
 }
 
+// HeartbeatACK records a heartbeat acknowledgement, which is also a frame.
 func (m *Machine) HeartbeatACK(id string, at time.Time) {
 	m.with(id, func(g *guild) {
-		g.lastACK = at
-		if at.After(g.lastFrame) {
-			g.lastFrame = at
-		}
+		g.lastACK = at.UTC()
+		g.frame(at.UTC())
 	})
+}
+
+// frame never moves either clock backwards on an out-of-order older timestamp.
+func (g *guild) frame(at time.Time) {
+	if at.After(g.lastFrame) {
+		g.lastFrame = at
+	}
+	if at.After(g.livenessSince) {
+		g.livenessSince = at
+	}
 }
 
 // SubscriptionLost: a passive update arrived for a watched guild.
@@ -172,8 +192,11 @@ func (m *Machine) NeedsUser(id, reason string) {
 	m.with(id, func(g *guild) { g.needsUser = reason })
 }
 
+// ChromeDown marks Chrome as unreachable, which makes the service Down.
 func (m *Machine) ChromeDown() { m.mu.Lock(); m.chromeDown = true; m.mu.Unlock() }
-func (m *Machine) ChromeUp()   { m.mu.Lock(); m.chromeDown = false; m.mu.Unlock() }
+
+// ChromeUp clears ChromeDown.
+func (m *Machine) ChromeUp() { m.mu.Lock(); m.chromeDown = false; m.mu.Unlock() }
 
 // Tick re-evaluates states, emits a transition if the overall state changed,
 // and returns the guilds whose window should be reloaded now.
@@ -213,12 +236,14 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 			g.reloadDue = now
 		}
 		raw, reason := g.raw(now)
-		if raw == Reconnecting && now.Sub(g.lastFrame) > livenessTimeout && g.reloadDue.IsZero() {
+		if raw == Reconnecting && now.Sub(g.livenessSince) > livenessTimeout && g.reloadDue.IsZero() {
 			// Liveness expired: require a fresh READY/RESUMED and reload.
-			// Each reload resets the frame clock, so a dead window is
+			// Each reload resets the liveness clock, so a dead window is
 			// reloaded again every livenessTimeout, never faster than
-			// reloadCooldown.
+			// reloadCooldown. A degraded hold ends here: the guild is no
+			// longer recovering, and must count toward Down.
 			g.ready = false
+			g.reported = Reconnecting
 			g.reloadDue = now
 		}
 		if g.pendingDegraded != "" {
@@ -246,15 +271,15 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 		}
 		if !g.reloadDue.IsZero() && !now.Before(g.reloadDue) && now.Sub(g.lastReload) >= reloadCooldown {
 			reload = append(reload, id)
-			g.lastReload, g.reloadDue, g.lastFrame = now, time.Time{}, now
+			g.lastReload, g.reloadDue, g.livenessSince = now, time.Time{}, now
 		}
 	}
 	if allReconnecting {
-		if m.allReconnect.IsZero() {
-			m.allReconnect = now
+		if m.allReconnectingSince.IsZero() {
+			m.allReconnectingSince = now
 		}
 	} else {
-		m.allReconnect = time.Time{}
+		m.allReconnectingSince = time.Time{}
 	}
 	return reload, m.evaluateOverall(now)
 }
@@ -272,7 +297,7 @@ func (g *guild) raw(now time.Time) (GuildState, string) {
 		}
 		return Connecting, "awaiting first READY"
 	}
-	if now.Sub(g.lastFrame) > livenessTimeout {
+	if now.Sub(g.livenessSince) > livenessTimeout {
 		return Reconnecting, livenessReason
 	}
 	return OKGuild, ""
@@ -294,7 +319,7 @@ func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	}
 }
 
-// computeOverall is pure; Tick maintains m.allReconnect.
+// computeOverall changes nothing; tick maintains m.allReconnectingSince.
 func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 	reasons := []event.Reason{}
 	if m.chromeDown {
@@ -321,7 +346,7 @@ func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 	if !anyReady {
 		return Starting, reasons
 	}
-	if !m.allReconnect.IsZero() && now.Sub(m.allReconnect) >= downAfter {
+	if !m.allReconnectingSince.IsZero() && now.Sub(m.allReconnectingSince) >= downAfter {
 		return Down, reasons
 	}
 	if anyNotOK {
