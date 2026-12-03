@@ -43,18 +43,6 @@ func browserFlags(fs *flag.FlagSet) func() (browser.Options, error) {
 	}
 }
 
-// loginSink discards every event. login observes nothing, but Run must still
-// drain events or Chrome's command responses stall behind them.
-type loginSink struct{}
-
-func (loginSink) WebSocketCreated(*browser.Window, string, string)               {}
-func (loginSink) WebSocketFrame(*browser.Window, string, int, []byte, time.Time) {}
-func (loginSink) WebSocketFrameSent(*browser.Window, string, int, []byte)        {}
-func (loginSink) WebSocketClosed(*browser.Window, string)                        {}
-func (loginSink) Navigated(*browser.Window, string)                              {}
-func (loginSink) RequestSent(*browser.Window, string)                            {}
-func (loginSink) WindowLost(*browser.Window)                                     {}
-
 // runLogin opens the dedicated profile so the user can log the Discord
 // account in by hand. Nothing is automated here.
 func runLogin(args []string) error {
@@ -80,7 +68,7 @@ func runLogin(args []string) error {
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
-		err := c.Run(ctx, loginSink{})
+		err := c.Run(ctx, browser.NopSink{})
 		if err == nil || ctx.Err() != nil {
 			return
 		}
