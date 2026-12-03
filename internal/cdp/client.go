@@ -6,6 +6,7 @@ package cdp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -87,7 +88,7 @@ func BrowserWebSocketURL(ctx context.Context, debugBase string) (string, error) 
 		return "", fmt.Errorf("cdp: decode /json/version: %w", err)
 	}
 	if v.URL == "" {
-		return "", fmt.Errorf("cdp: /json/version has no webSocketDebuggerUrl")
+		return "", errors.New("cdp: /json/version has no webSocketDebuggerUrl")
 	}
 	return v.URL, nil
 }

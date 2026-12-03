@@ -23,7 +23,7 @@ log:
 rules:
   - name: notification
     channelIds: ["2"]
-    pattern: '(?i)available'
+    pattern: '(?i)release'
 `
 	path := filepath.Join(dir, "guildtap.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

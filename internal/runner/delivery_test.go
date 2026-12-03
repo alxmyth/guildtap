@@ -23,7 +23,7 @@ const (
 	deliveryGuildID   = "111"
 	deliveryChannelID = "222"
 	deliveryAuthorID  = "333"
-	deliveryURL       = "https://site.example.test/item/TEST123?offer=first%2Boffer&source=synthetic&tag=delivery-test"
+	deliveryURL       = "https://www.example.test/items/TEST123?name=first%2Bsecond&source=synthetic&tag=delivery-test"
 	deliveryIDBase    = uint64(1290000000000000000)
 	deliveryWait      = 5 * time.Second
 )
@@ -57,7 +57,7 @@ func newDeliveryHarness(tb testing.TB, audit io.Writer) *deliveryHarness {
 		API:   config.API{Listen: srv.Listener.Addr().String()},
 		Rules: []config.Rule{
 			{Name: "delivery-channel", ChannelIDs: []string{deliveryChannelID}},
-			{Name: "delivery-match", ChannelIDs: []string{deliveryChannelID}, AuthorIDs: []string{deliveryAuthorID}, Pattern: "(?i)build available"},
+			{Name: "delivery-match", ChannelIDs: []string{deliveryChannelID}, AuthorIDs: []string{deliveryAuthorID}, Pattern: "(?i)release available"},
 			{Name: "unmatched", Pattern: "absent phrase"},
 		},
 	}
@@ -130,7 +130,7 @@ func newDeliveryHarness(tb testing.TB, audit io.Writer) *deliveryHarness {
 
 func deliveryPayload(sequence int) ([]byte, string) {
 	id := strconv.FormatUint(deliveryIDBase+uint64(sequence), 10)
-	return fmt.Appendf(nil, `{"id":%q,"guild_id":%q,"channel_id":%q,"author":{"id":%q,"username":"synthetic-author"},"content":"Synthetic delivery probe","embeds":[{"title":"Build available","url":%q,"description":"Synthetic fixture only","fields":[{"name":"Source","value":"loopback"}]}]}`, id, deliveryGuildID, deliveryChannelID, deliveryAuthorID, deliveryURL), id
+	return fmt.Appendf(nil, `{"id":%q,"guild_id":%q,"channel_id":%q,"author":{"id":%q,"username":"synthetic-author"},"content":"Synthetic delivery probe","embeds":[{"title":"Release available","url":%q,"description":"Synthetic fixture only","fields":[{"name":"Source","value":"loopback"}]}]}`, id, deliveryGuildID, deliveryChannelID, deliveryAuthorID, deliveryURL), id
 }
 
 func (h *deliveryHarness) receive() deliveryReceipt {

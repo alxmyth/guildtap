@@ -34,7 +34,7 @@ var quiet = slog.New(slog.DiscardHandler)
 func testConfig() *config.Config {
 	return &config.Config{
 		Watch: []config.Watch{{GuildID: "111", ChannelIDs: []string{"222"}}},
-		Rules: []config.Rule{{Name: "site", Pattern: "(?i)build"}},
+		Rules: []config.Rule{{Name: "releases", Pattern: "(?i)release"}},
 	}
 }
 
@@ -96,13 +96,37 @@ func zlibFrames(t *testing.T, payloads ...string) [][]byte {
 	return frames
 }
 
+// makeReady delivers a READY on the window's gateway socket and waits for its
+// guild to be ok, which also shows that the socket's creation was routed to
+// the window's session: frames on an unseen socket degrade the guild.
+func makeReady(t *testing.T, r *Runner, win *browser.Window, socket string) {
+	t.Helper()
+	for _, f := range zlibFrames(t, `{"op":0,"s":1,"t":"READY","d":{"guilds":[]}}`) {
+		r.WebSocketFrame(win, socket, 2, f, time.Now())
+	}
+	waitFor(t, "the guild to be ok", func() bool {
+		r.machine.Tick()
+		return r.machine.Snapshot().Guilds[win.Label].State == status.OKGuild
+	})
+}
+
+// Every session sees every guild's messages: the log names the message's
+// guild, and separately the window that delivered it.
+func TestMessageLogNamesTheMessagesGuild(t *testing.T) {
+	r, logs := capturedRunner(t)
+	r.guilds["111"].OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000004","channel_id":"222","guild_id":"333","author":{"id":"1","username":"x"},"content":"hello"}`))
+	if got := logs.String(); !strings.Contains(got, `"guild":"333","window":"111"`) {
+		t.Errorf("log = %s, want guild 333 delivered by window 111", got)
+	}
+}
+
 func TestMessageCreatePublishesWatchedOnly(t *testing.T) {
 	r, g, sub := testRunner(t)
-	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000000","channel_id":"999","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build"}`))
-	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000001","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build Change"}`))
+	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000000","channel_id":"999","guild_id":"111","author":{"id":"1","username":"x"},"content":"Release"}`))
+	g.OnDispatch(dispatch("MESSAGE_CREATE", `{"id":"1290000000000000001","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Release notes"}`))
 	select {
 	case it := <-sub.C:
-		if it.Event == nil || it.Event.Channel.ID != "222" || len(it.Event.MatchedRules) != 1 || it.Event.MatchedRules[0] != "site" {
+		if it.Event == nil || it.Event.Channel.ID != "222" || len(it.Event.MatchedRules) != 1 || it.Event.MatchedRules[0] != "releases" {
 			t.Fatalf("item = %+v", it.Event)
 		}
 	case <-time.After(time.Second):
@@ -136,10 +160,10 @@ func TestUnmatchedMessageHasEmptyRuleList(t *testing.T) {
 func TestGatewaySignalsDriveMachine(t *testing.T) {
 	r, g, sub := testRunner(t)
 	g.OnSocketOpened("r1", gateway.CompressionZlib)
-	g.OnDispatch(dispatch("READY", `{"guilds":[{"id":"111","properties":{"name":"Alerts"},"channels":[{"id":"222","name":"site"}]}]}`))
+	g.OnDispatch(dispatch("READY", `{"guilds":[{"id":"111","properties":{"name":"Example"},"channels":[{"id":"222","name":"releases"}]}]}`))
 	g.OnFrame(time.Now())
 	r.machine.Tick()
-	if s := r.machine.Snapshot(); s.Overall != status.OK || r.names.Channel("222") != "site" {
+	if s := r.machine.Snapshot(); s.Overall != status.OK || r.names.Channel("222") != "releases" {
 		t.Fatalf("after READY: %s names=%q", s.Overall, r.names.Channel("222"))
 	}
 	select {
@@ -309,9 +333,7 @@ func TestWindowLostClosesSessionAndQueuesReopen(t *testing.T) {
 	win := &browser.Window{SessionID: "s1", Label: "111"}
 	r.register(g, win)
 	r.WebSocketCreated(win, "ws1", gatewayURL)
-	if !r.machine.Snapshot().Guilds["111"].SocketOpen {
-		t.Fatal("gateway socket creation not routed to the window's session")
-	}
+	makeReady(t, r, win, "ws1")
 	r.WindowLost(win)
 	select {
 	case id := <-r.lost:
@@ -324,8 +346,9 @@ func TestWindowLostClosesSessionAndQueuesReopen(t *testing.T) {
 	if r.sessionFor(win) != nil {
 		t.Fatal("lost window still routable")
 	}
-	if r.machine.Snapshot().Guilds["111"].SocketOpen {
-		t.Fatal("lost window's socket still reported open")
+	r.machine.Tick()
+	if s := r.machine.Snapshot().Guilds["111"]; s.State != status.Reconnecting {
+		t.Fatalf("state after the window was lost = %s, want %s", s.State, status.Reconnecting)
 	}
 }
 
@@ -340,7 +363,7 @@ func TestReopenedWindowDecodesWithFreshSession(t *testing.T) {
 	second := &browser.Window{SessionID: "s2", Label: "111"}
 	r.register(g, second)
 
-	msg := `{"op":0,"s":1,"t":"MESSAGE_CREATE","d":{"id":"1290000000000000003","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Build"}}`
+	msg := `{"op":0,"s":1,"t":"MESSAGE_CREATE","d":{"id":"1290000000000000003","channel_id":"222","guild_id":"111","author":{"id":"1","username":"x"},"content":"Release"}}`
 	frames := zlibFrames(t, msg)
 	r.WebSocketCreated(first, "ws0", gatewayURL) // the lost window's traffic is dropped
 	r.WebSocketCreated(second, "ws1", gatewayURL)
@@ -357,7 +380,7 @@ func TestReopenedWindowDecodesWithFreshSession(t *testing.T) {
 	}
 }
 
-// A window can be lost while OpenWindow is still returning it, before
+// A window can be lost while OpenTab is still returning it, before
 // register: WindowLost then has no session to close and no guild to reopen.
 // register must refuse the window and queue the reopen, or the guild would
 // stay without a window until Chrome next relaunched.
@@ -419,6 +442,7 @@ func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	win := &browser.Window{SessionID: "s1", Label: "111"}
 	r.register(g, win)
 	r.WebSocketCreated(win, "ws1", gatewayURL)
+	makeReady(t, r, win, "ws1")
 	r.lost <- "111" // a reopen queued just before Chrome quit
 	// Lost before register, by an open that then failed and so never
 	// registered it.
@@ -430,8 +454,9 @@ func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	if len(r.lostEarly) != 0 {
 		t.Fatalf("windows lost before register survived the reset: %v", r.lostEarly)
 	}
-	if r.machine.Snapshot().Guilds["111"].SocketOpen {
-		t.Fatal("socket still reported open after reset")
+	r.machine.Tick()
+	if s := r.machine.Snapshot().Guilds["111"]; s.State != status.Reconnecting {
+		t.Fatalf("state after reset = %s, want %s", s.State, status.Reconnecting)
 	}
 	select {
 	case id := <-r.lost:
@@ -473,7 +498,7 @@ func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
 
 	// A failed open restarts the spacing too, which carries it across the
 	// relaunch the failure causes.
-	r.lastOpen = time.Now().Add(-windowSpacing)
+	r.lastOpen = time.Now().Add(-r.windowSpacing)
 	_, err = r.openNext(pending, slowOpen(errors.New("browser: navigate: net::ERR_INTERNET_DISCONNECTED")))
 	if err == nil || !strings.Contains(err.Error(), "guild 333") || !slices.Equal(opened, []string{"111", "333"}) {
 		t.Fatalf("failed open: opened %v, err %v", opened, err)
@@ -484,7 +509,7 @@ func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
 }
 
 // A guild whose page keeps failing to load waits longer before each reopen,
-// climbing relaunchBackoff's steps on top of windowSpacing, while other
+// climbing loadBackoff's steps on top of windowSpacing, while other
 // pending guilds open in its place; a page that loads starts it over.
 func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
 	cfg := testConfig()
@@ -496,14 +521,14 @@ func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
 		return func(*guildRun) error { return err }
 	}
 
-	for i, step := range relaunchBackoff {
+	for i, step := range r.loadBackoff {
 		r.lastOpen = time.Time{}
 		g.retryAt = time.Time{}
 		pending, err := r.openNext([]string{"111"}, open(failed))
 		if err != nil || len(pending) != 0 {
 			t.Fatalf("failure %d: pending %v, err %v; want the reopen left to WindowLost", i+1, pending, err)
 		}
-		if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+step; got != want {
+		if got, want := g.retryAt.Sub(r.lastOpen), r.windowSpacing+step; got != want {
 			t.Fatalf("failure %d: reopen waits %v, want %v", i+1, got, want)
 		}
 	}
@@ -511,7 +536,7 @@ func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
 	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[len(relaunchBackoff)-1]; got != want {
+	if got, want := g.retryAt.Sub(r.lastOpen), r.windowSpacing+r.loadBackoff[len(r.loadBackoff)-1]; got != want {
 		t.Fatalf("past the last step: reopen waits %v, want %v", got, want)
 	}
 
@@ -539,7 +564,7 @@ func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
 	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[0]; got != want {
+	if got, want := g.retryAt.Sub(r.lastOpen), r.windowSpacing+r.loadBackoff[0]; got != want {
 		t.Fatalf("after a page that loaded: reopen waits %v, want %v", got, want)
 	}
 }

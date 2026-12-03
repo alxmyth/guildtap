@@ -13,7 +13,7 @@ const logMaxBytes = 64 << 20
 
 // rotatingLog is an owner-only log file that, before a write would take it
 // past maxBytes, moves itself to path+".1", replacing the previous copy, and
-// starts afresh; Write says when it cannot. launchd never rotates the files
+// starts afresh; see Write for a rotation that fails. launchd never rotates the files
 // it sends output to, and the events log grows with every message, so run
 // bounds its own logs.
 type rotatingLog struct {
@@ -63,8 +63,8 @@ func (l *rotatingLog) open() error {
 // instead of rotating without end.
 //
 // A failed rotation never drops p: losing audit records is worse than passing
-// the cap. p goes to the current file, and rotation is tried again once
-// another sixteenth of the cap has been written.
+// the cap. p goes to the current file, and rotation is tried again, silently,
+// once another sixteenth of the cap has been written.
 func (l *rotatingLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

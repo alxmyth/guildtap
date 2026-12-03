@@ -3,6 +3,7 @@ package cdp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,8 +13,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// fakeChrome answers Target.getVersion with a result, Bad.method with an
-// error, and emits one event after any command that carries a sessionId.
+// fakeChrome answers Browser.getVersion with a result, Bad.method with an
+// error, and emits one event after Network.enable.
 func fakeChrome(t *testing.T) *httptest.Server {
 	t.Helper()
 	up := websocket.Upgrader{}
@@ -40,7 +41,7 @@ func fakeChrome(t *testing.T) *httptest.Server {
 				return
 			}
 			switch req.Method {
-			case "Target.getVersion":
+			case "Browser.getVersion":
 				c.WriteJSON(map[string]any{"id": req.ID, "result": map[string]string{"product": "Chrome/1"}})
 			case "Bad.method":
 				c.WriteJSON(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "'Bad.method' wasn't found"}})
@@ -91,7 +92,7 @@ func TestCallReturnsResult(t *testing.T) {
 	var res struct {
 		Product string `json:"product"`
 	}
-	if err := c.Call(context.Background(), "", "Target.getVersion", nil, &res); err != nil {
+	if err := c.Call(context.Background(), "", "Browser.getVersion", nil, &res); err != nil {
 		t.Fatal(err)
 	}
 	if res.Product != "Chrome/1" {
@@ -104,8 +105,7 @@ func TestCallReturnsProtocolError(t *testing.T) {
 	defer srv.Close()
 	c := dial(t, srv)
 	err := c.Call(context.Background(), "", "Bad.method", nil, nil)
-	var perr *Error
-	if !asError(err, &perr) || perr.Code != -32601 {
+	if perr, ok := errors.AsType[*Error](err); !ok || perr.Code != -32601 {
 		t.Fatalf("err = %v, want *cdp.Error code -32601", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestCallHonoursContext(t *testing.T) {
 	c := dial(t, srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := c.Call(ctx, "", "Slow.method", nil, nil); err != context.DeadlineExceeded {
+	if err := c.Call(ctx, "", "Slow.method", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want deadline exceeded", err)
 	}
 }
@@ -193,12 +193,4 @@ func TestCloseWithUndrainedEvents(t *testing.T) {
 	if c.Err() == nil {
 		t.Fatal("Err() = nil after Close")
 	}
-}
-
-func asError(err error, target **Error) bool {
-	e, ok := err.(*Error)
-	if ok {
-		*target = e
-	}
-	return ok
 }

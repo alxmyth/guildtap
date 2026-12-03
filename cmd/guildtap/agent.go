@@ -17,21 +17,24 @@ import (
 	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
-// plistTemplate is the launchd agent definition, embedded so install-agent
+// agentLabel names the launchd agent.
+const agentLabel = "com.guildtap"
+
+// plistText is the launchd agent definition, embedded so install-agent
 // works wherever the binary is.
 //
 //go:embed launchd.plist.tmpl
-var plistTemplate string
+var plistText string
 
-var plistTmpl = template.Must(template.New("plist").Parse(plistTemplate))
+var plistTemplate = template.Must(template.New("plist").Parse(plistText))
 
 // writePlist renders the launchd agent definition to out.
 func writePlist(out, binary, configPath, logDir string) error {
 	// text/template does no escaping: a path containing & or < would
 	// otherwise produce a plist that launchd cannot parse.
-	data := struct{ Binary, Config, LogDir string }{xmlText(binary), xmlText(configPath), xmlText(logDir)}
+	data := struct{ Label, Binary, Config, LogDir string }{agentLabel, xmlText(binary), xmlText(configPath), xmlText(logDir)}
 	var buf bytes.Buffer
-	if err := plistTmpl.Execute(&buf, data); err != nil {
+	if err := plistTemplate.Execute(&buf, data); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -111,13 +114,13 @@ func installAgent(cfgPath string) error {
 			return err
 		}
 	}
-	out := filepath.Join(home, "Library", "LaunchAgents", "com.guildtap.plist")
+	out := filepath.Join(home, "Library", "LaunchAgents", agentLabel+".plist")
 	if err := writePlist(out, binary, cfgAbs, logDir); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s\n  runs: %s run --config %s --log-file %s\n  logs: %s\n\n", out, binary, cfgAbs, filepath.Join(logDir, "guildtap.log"), logDir)
 	fmt.Printf("Load it with:\n  launchctl bootstrap gui/$(id -u) %s\n", out)
-	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/com.guildtap")
+	fmt.Println("Stop it, or unload it before loading a changed plist, with:\n  launchctl bootout gui/$(id -u)/" + agentLabel)
 	return nil
 }
 

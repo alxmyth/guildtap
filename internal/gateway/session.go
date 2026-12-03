@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 )
@@ -15,15 +14,27 @@ type Dispatch struct {
 	ReceivedAt time.Time
 }
 
-// Handler receives a Session's output. Calls come from the session's decode
-// goroutine (OnDispatch, OnHeartbeatACK, stream decode errors) or from the
-// caller's event goroutine (the rest); implementations must be safe for that.
-// At most one decode goroutine calls the Handler at a time.
+// IdentifySpacing is the least time to leave between opening two windows: a
+// user account gets one IDENTIFY per 5 s, and a burst causes reconnect storms.
+const IdentifySpacing = 6 * time.Second
+
+// Handler receives a Session's output. OnDispatch and OnHeartbeatACK come
+// from the session's decode goroutine, OnDecodeError from it or from the
+// goroutine delivering socket events, and the rest from the latter. The two
+// may call at once, so implementations must be safe for that; decode
+// goroutines never overlap each other.
 type Handler interface {
+	// OnDispatch delivers one gateway event, in order.
 	OnDispatch(d Dispatch)
+	// OnHeartbeatACK reports that Discord acknowledged a heartbeat.
 	OnHeartbeatACK(at time.Time)
+	// OnFrame reports that a frame arrived on the gateway socket, before it
+	// is decoded.
 	OnFrame(at time.Time)
+	// OnSocketOpened reports a new gateway socket, which replaces any
+	// earlier one.
 	OnSocketOpened(requestID string, comp Compression)
+	// OnSocketClosed reports that the current gateway socket closed.
 	OnSocketClosed(requestID string)
 	// OnUnseenSocket fires once per request ID when frames arrive for a
 	// socket whose creation was not observed; the caller should reload.
@@ -32,6 +43,8 @@ type Handler interface {
 	// compression this package cannot decode. Reloading would not help;
 	// the caller should escalate to the user.
 	OnUnsupportedSocket(requestID string, err error)
+	// OnDecodeError reports that a gateway socket's stream cannot be decoded
+	// any further; the caller should reload.
 	OnDecodeError(requestID string, err error)
 }
 
@@ -42,12 +55,18 @@ type Session struct {
 	mu      sync.Mutex
 	current string
 	stream  *Stream
-	// consumeDone is closed when the consume goroutine of stream returns.
+	// consumeDone is closed when the newest consume goroutine returns. A
+	// decode error clears stream but not this, so the next socket still
+	// waits for the goroutine reporting the error.
 	consumeDone chan struct{}
 	// consumers counts every consume goroutine, including ones whose stream
-	// was already cleared by a decode error, so Close can wait for all.
+	// was already cleared, so Close can wait for all.
 	consumers sync.WaitGroup
-	closed    bool // set by Close; the session ignores all later input
+	// inputs counts the SocketCreated, Frame and SocketClosed calls that got
+	// past the closed check and may still call h. Add is called with mu
+	// held, so none can start once Close has set closed.
+	inputs sync.WaitGroup
+	closed bool // set by Close; the session ignores all later input
 
 	ignored  map[string]bool // non-gateway, unsupported, superseded or failed sockets
 	reported map[string]bool // unseen sockets already reported
@@ -58,6 +77,7 @@ type Session struct {
 	closedIDs map[string]bool
 }
 
+// NewSession returns a Session that reports to h.
 func NewSession(h Handler) *Session {
 	return &Session{h: h, ignored: map[string]bool{}, reported: map[string]bool{}, closedIDs: map[string]bool{}}
 }
@@ -71,6 +91,8 @@ func (s *Session) SocketCreated(requestID, url string) {
 			s.mu.Unlock()
 			return
 		}
+		s.inputs.Add(1)
+		defer s.inputs.Done()
 		s.ignored[requestID] = true
 		s.mu.Unlock()
 		if !errors.Is(err, ErrNotGateway) {
@@ -86,6 +108,8 @@ func (s *Session) SocketCreated(requestID, url string) {
 		st.Close()
 		return
 	}
+	s.inputs.Add(1)
+	defer s.inputs.Done()
 	old, oldDone := s.stream, s.consumeDone
 	if s.current != "" {
 		// Discord opens the replacement socket before closing the old one
@@ -110,6 +134,8 @@ func (s *Session) Frame(requestID string, opcode int, payload []byte, at time.Ti
 		s.mu.Unlock()
 		return
 	}
+	s.inputs.Add(1)
+	defer s.inputs.Done()
 	if requestID != s.current || s.stream == nil {
 		first := !s.reported[requestID]
 		s.reported[requestID] = true
@@ -125,7 +151,7 @@ func (s *Session) Frame(requestID string, opcode int, payload []byte, at time.Ti
 	s.h.OnFrame(at)
 	if opcode != 2 {
 		if s.dropStream(requestID) {
-			s.h.OnDecodeError(requestID, fmt.Errorf("gateway: unexpected text frame on compressed socket"))
+			s.h.OnDecodeError(requestID, errors.New("gateway: unexpected text frame on compressed socket"))
 		}
 		return
 	}
@@ -143,6 +169,8 @@ func (s *Session) SocketClosed(requestID string) {
 		s.mu.Unlock()
 		return
 	}
+	s.inputs.Add(1)
+	defer s.inputs.Done()
 	delete(s.reported, requestID)
 	if s.ignored[requestID] {
 		delete(s.ignored, requestID)
@@ -161,11 +189,11 @@ func (s *Session) SocketClosed(requestID string) {
 	s.h.OnSocketClosed(requestID)
 }
 
-// Close releases the current stream, waits for every decode goroutine to
-// finish and forgets every socket. It is terminal: once Close returns the
-// Handler is never called again and later input is ignored. Close must not
-// be called from inside a Handler callback, since it waits for the
-// goroutine making that call.
+// Close releases the current stream, waits for every decode goroutine and
+// every input call in flight to finish, and forgets every socket. It is
+// terminal: once Close returns the Handler is never called again and later
+// input is ignored. Close must not be called from inside a Handler callback,
+// since it waits for the goroutine making that call.
 func (s *Session) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -176,6 +204,7 @@ func (s *Session) Close() {
 	s.closedIDs = map[string]bool{}
 	s.mu.Unlock()
 	stopStream(st, done)
+	s.inputs.Wait()
 	s.consumers.Wait()
 }
 
@@ -198,12 +227,15 @@ func (s *Session) dropStream(requestID string) bool {
 	return true
 }
 
+// stopStream closes st, if any, and waits for the consume goroutine that
+// closes consumeDone, if any.
 func stopStream(st *Stream, consumeDone chan struct{}) {
-	if st == nil {
-		return
+	if st != nil {
+		st.Close()
 	}
-	st.Close()
-	<-consumeDone
+	if consumeDone != nil {
+		<-consumeDone
+	}
 }
 
 func (s *Session) isCurrent(requestID string) bool {
@@ -236,9 +268,7 @@ func (s *Session) consume(requestID string, st *Stream, done chan struct{}) {
 		s.mu.Lock()
 		stillCurrent := s.current == requestID
 		if stillCurrent {
-			// Nobody waits on done for a stream cleared here; consume is
-			// returning anyway.
-			s.current, s.stream, s.consumeDone = "", nil, nil
+			s.current, s.stream = "", nil
 			s.ignored[requestID] = true
 		}
 		s.mu.Unlock()
