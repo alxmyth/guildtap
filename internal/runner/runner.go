@@ -42,8 +42,9 @@ const (
 	// callTimeout bounds every CDP call: gateway backpressure can stall
 	// responses.
 	callTimeout = 10 * time.Second
-	// launchTimeout bounds Launch, which waits up to 30 s for the debug
-	// port and 5 s for DevToolsActivePort but sets no deadline of its own
+	// launchTimeout bounds Launch. Its own waits add up to about 33 s (2 s
+	// probing a leftover DevToolsActivePort, 1 s dialing the debug port,
+	// 30 s for Chrome to announce its debugger), but it sets no deadline
 	// on its CDP dial and first call.
 	launchTimeout = 60 * time.Second
 )
