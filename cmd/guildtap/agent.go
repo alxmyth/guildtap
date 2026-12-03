@@ -50,7 +50,7 @@ func xmlText(s string) string {
 func runInstallAgent(args []string) error {
 	fs := flag.NewFlagSet("install-agent", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file the agent will run with")
-	if err := fs.Parse(args); err != nil {
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
 	if err := installAgent(*cfgPath); err != nil {

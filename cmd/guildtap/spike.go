@@ -357,10 +357,7 @@ func runSpike(args []string) error {
 	separate := fs.Bool("separate-windows", false, "open each guild in a window of its own instead of as tabs of one window, to compare the layouts")
 	var windows windowFlags
 	fs.Var(&windows, "window", "GUILD_ID/CHANNEL_ID to open and observe (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
 	opts, err := browserOptions()

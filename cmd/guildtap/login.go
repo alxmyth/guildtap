@@ -48,10 +48,7 @@ func browserFlags(fs *flag.FlagSet) func() (browser.Options, error) {
 func runLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	browserOptions := browserFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
 	opts, err := browserOptions()

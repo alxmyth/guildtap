@@ -21,7 +21,7 @@ func runRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
 	logPath := fs.String("log-file", "", fmt.Sprintf("write the log to this file instead of stderr, moving it to <file>.1 at %d MiB", logMaxBytes>>20))
-	if err := fs.Parse(args); err != nil {
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
 	// launchd never rotates the agent's stderr file, and this log gains a

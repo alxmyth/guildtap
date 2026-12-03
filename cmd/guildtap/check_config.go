@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,14 +19,8 @@ func runCheckConfig(args []string) error {
 func checkConfig(args []string, output io.Writer) error {
 	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("check-config: unexpected positional arguments")
 	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
