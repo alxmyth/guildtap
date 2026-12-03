@@ -36,7 +36,7 @@ are always included. Guildtap expands `~/` in `profileDir` and `eventsFile`.
 
 | Command | Purpose |
 |---|---|
-| `run` | Capture and serve the API. `--log-file PATH` writes a rotating log instead of stderr; `--debug` logs more |
+| `run` | Capture and serve the API. `--log-file PATH` writes a rotating log instead of stderr |
 | `login` | Open the capture profile at Discord's login page |
 | `check-config` | Validate the configuration and exit |
 | `install-agent` | Write the macOS launch agent (see [background setup](#run-in-the-background-on-macos)) |
