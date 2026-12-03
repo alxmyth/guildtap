@@ -88,9 +88,6 @@ func New(cfg *config.Config, rs *rules.Set, h *hub.Hub, log *slog.Logger) *Runne
 		r.guilds[w.GuildID] = &guildRun{r: r, guildID: w.GuildID, channelID: w.ChannelIDs[0]}
 	}
 	r.machine = status.New(ids, time.Now, func(s event.Status) {
-		if s.Reasons == nil {
-			s.Reasons = []event.Reason{} // consumers get [], never null
-		}
 		log.Info("status", "state", s.State, "previous", s.Previous, "reasons", s.Reasons)
 		h.PublishStatus(s)
 	})

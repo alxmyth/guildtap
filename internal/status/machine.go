@@ -287,7 +287,7 @@ func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	m.overall, m.since = next, now
 	return &event.Status{
 		Schema: event.Schema, Type: "status", At: now,
-		State: string(next), Previous: string(prev), Reasons: append([]event.Reason(nil), reasons...), Since: now,
+		State: string(next), Previous: string(prev), Reasons: append([]event.Reason{}, reasons...), Since: now,
 	}
 }
 
