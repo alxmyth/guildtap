@@ -45,7 +45,7 @@ A frame that cannot be written within 10 s (a client that has stopped reading) e
 
 **Replay.** With a `Last-Event-ID` from the current boot, the events after it that are still buffered (the last `api.replayBufferSize`, default 200) and younger than `api.replayMaxAge` (default 60 s) are sent first, oldest first, filtered by `rules` like live events.
 Replayed message events carry `"replayed": true`, and `replayed` in the first status frame counts the events replayed.
-`gap: true` means some events may have been lost: the ID was not issued by this boot, events fell out of the buffer or aged past `replayMaxAge`, or more than 240 were due, of which only the newest 240 are replayed.
+`gap: true` means some events may have been lost: the ID was not issued by this boot, events fell out of the buffer or aged past `replayMaxAge`, or more than 240 were due, of which only the newest 240 are replayed. The buffer holds events for every rule, so a subscriber that filters by rule can see `gap: true` when the lost events were ones it would not have received.
 Replay never survives a restart: each start has a new `bootId` and an empty buffer, so a `bootId` different from the last one you saw means the service restarted.
 Without `Last-Event-ID` nothing is replayed and `gap` is false.
 
