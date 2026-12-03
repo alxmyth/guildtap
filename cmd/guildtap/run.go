@@ -21,6 +21,9 @@ func runRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
 	logPath := fs.String("log-file", "", fmt.Sprintf("write the log to this file instead of stderr, moving it to <file>.1 at %d MiB", logMaxBytes>>20))
+	// --debug once set a log level that nothing logs at. It is still
+	// accepted, so launch agents and scripts that pass it keep starting.
+	fs.Bool("debug", false, "deprecated; has no effect")
 	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
