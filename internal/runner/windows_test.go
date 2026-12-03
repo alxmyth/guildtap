@@ -67,27 +67,30 @@ func runFakeChrome(target string, args []string) {
 	}
 }
 
-// cdpFake answers the commands the runner sends, records their methods, and
-// fails the first Page.navigate the way Chrome reports a page that cannot
-// load. Closing a target reports it detached, as Chrome does.
+// navReply is how the fake answers one Page.navigate.
+type navReply struct {
+	errorText string // the page failed to load, as Chrome reports it
+	gone      bool   // the tab was closed meanwhile: a protocol error
+	hang      bool   // no answer at all
+}
+
+// cdpFake answers the commands the runner sends and records their methods.
+// navigate, when set, chooses the answer to the n-th Page.navigate (from 1);
+// otherwise every navigation succeeds. Closing a target reports it
+// detached, as Chrome does; closing one that is gone is a protocol error.
 type cdpFake struct {
-	mu        sync.Mutex
-	methods   []string
-	navigates int
-	targets   int
-	conn      *websocket.Conn
+	mu       sync.Mutex
+	methods  []string
+	targets  int
+	gone     map[string]bool // target IDs
+	navigate func(n int) navReply
+	conn     *websocket.Conn
 }
 
 func (f *cdpFake) seen(method string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	n := 0
-	for _, m := range f.methods {
-		if m == method {
-			n++
-		}
-	}
-	return n
+	return f.seenLocked(method)
 }
 
 func (f *cdpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -106,15 +109,17 @@ func (f *cdpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	for {
 		var req struct {
-			ID     int64          `json:"id"`
-			Method string         `json:"method"`
-			Params map[string]any `json:"params"`
+			ID        int64          `json:"id"`
+			SessionID string         `json:"sessionId"`
+			Method    string         `json:"method"`
+			Params    map[string]any `json:"params"`
 		}
 		if c.ReadJSON(&req) != nil {
 			return
 		}
 		f.mu.Lock()
 		f.methods = append(f.methods, req.Method)
+		reply := map[string]any{"id": req.ID}
 		res := map[string]any{}
 		var event map[string]any
 		switch req.Method {
@@ -124,23 +129,53 @@ func (f *cdpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "Target.attachToTarget":
 			res["sessionId"] = "s" + strings.TrimPrefix(req.Params["targetId"].(string), "t")
 		case "Page.navigate":
-			f.navigates++
-			if f.navigates == 1 {
-				res["errorText"] = "net::ERR_INTERNET_DISCONNECTED"
+			var nav navReply
+			if f.navigate != nil {
+				nav = f.navigate(f.seenLocked("Page.navigate"))
+			}
+			switch {
+			case nav.hang:
+				reply = nil
+			case nav.gone:
+				if f.gone == nil {
+					f.gone = map[string]bool{}
+				}
+				f.gone["t"+strings.TrimPrefix(req.SessionID, "s")] = true
+				reply["error"] = map[string]any{"code": -32001, "message": "Session with given id not found."}
+			case nav.errorText != "":
+				res["errorText"] = nav.errorText
 			}
 		case "Target.closeTarget":
 			id := req.Params["targetId"].(string)
-			event = map[string]any{"method": "Target.detachedFromTarget",
-				"params": map[string]any{"sessionId": "s" + strings.TrimPrefix(id, "t"), "targetId": id}}
+			if f.gone[id] {
+				reply["error"] = map[string]any{"code": -32602, "message": "No target with given id found"}
+			} else {
+				event = map[string]any{"method": "Target.detachedFromTarget",
+					"params": map[string]any{"sessionId": "s" + strings.TrimPrefix(id, "t"), "targetId": id}}
+			}
+		}
+		if reply != nil && reply["error"] == nil {
+			reply["result"] = res
 		}
 		f.mu.Unlock()
-		if c.WriteJSON(map[string]any{"id": req.ID, "result": res}) != nil {
+		if reply != nil && c.WriteJSON(reply) != nil {
 			return
 		}
 		if event != nil && c.WriteJSON(event) != nil {
 			return
 		}
 	}
+}
+
+// seenLocked is seen with f.mu held.
+func (f *cdpFake) seenLocked(method string) int {
+	n := 0
+	for _, m := range f.methods {
+		if m == method {
+			n++
+		}
+	}
+	return n
 }
 
 // drop ends the CDP connection, as a Chrome whose debugger goes away.
@@ -163,12 +198,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// TestRunWindowsSupervision runs runWindows against a fake Chrome: a tab
-// whose page fails to load is closed and reopened without a relaunch, a
-// reload reaches Chrome, and a dropped CDP connection ends runWindows with
-// every session closed.
-func TestRunWindowsSupervision(t *testing.T) {
-	fake := &cdpFake{}
+// runFake launches a fake Chrome served by fake and runs a test Runner's
+// windows in it until ctx ends. done receives what runWindows returns.
+func runFake(t *testing.T, ctx context.Context, fake *cdpFake) (r *Runner, chrome *browser.Chrome, done chan error) {
+	t.Helper()
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	t.Setenv(fakeChromeRelay, srv.Listener.Addr().String())
@@ -180,19 +213,34 @@ func TestRunWindowsSupervision(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	lctx, lcancel := context.WithTimeout(ctx, 20*time.Second)
-	chrome, err := browser.Launch(lctx, browser.Options{ChromePath: os.Args[0], ProfileDir: t.TempDir(), DebugPort: port})
+	chrome, err = browser.Launch(lctx, browser.Options{ChromePath: os.Args[0], ProfileDir: t.TempDir(), DebugPort: port})
 	lcancel()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { chrome.Close() })
 
-	r, _ := newTestRunner(t, testConfig())
-	done := make(chan error, 1)
+	r, _ = newTestRunner(t, testConfig())
+	done = make(chan error, 1)
 	go func() { done <- r.runWindows(ctx, chrome) }()
+	return r, chrome, done
+}
+
+// TestRunWindowsSupervision runs runWindows against a fake Chrome: a tab
+// whose page fails to load is closed and reopened without a relaunch, a
+// reload reaches Chrome, and a dropped CDP connection ends runWindows with
+// every session closed.
+func TestRunWindowsSupervision(t *testing.T) {
+	fake := &cdpFake{navigate: func(n int) navReply {
+		if n == 1 {
+			return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"}
+		}
+		return navReply{}
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, chrome, done := runFake(t, ctx, fake)
 
 	// The first navigation fails; the tab is closed, reported lost and
 	// reopened after windowSpacing, with no relaunch in between.
@@ -239,4 +287,53 @@ func TestRunWindowsSupervision(t *testing.T) {
 	if n := fake.seen("Page.enable"); n != 2 {
 		t.Errorf("Page.enable calls = %d, want one per tab", n)
 	}
+}
+
+// A shutdown during a navigation ends runWindows cleanly: the tab is not
+// treated as one that failed to load, so it is not closed, and no error is
+// returned.
+func TestRunWindowsShutdownMidNavigate(t *testing.T) {
+	fake := &cdpFake{navigate: func(int) navReply { return navReply{hang: true} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _, done := runFake(t, ctx, fake)
+
+	waitFor(t, "the navigation to start", func() bool { return fake.seen("Page.navigate") == 1 })
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("runWindows = %v after a shutdown, want nil", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("runWindows did not return after the shutdown")
+	}
+	if n := fake.seen("Target.closeTarget"); n != 0 {
+		t.Errorf("closeTarget calls = %d during a shutdown, want 0", n)
+	}
+}
+
+// A tab closed while it navigates, whose loss Chrome has not yet reported
+// when the navigation fails, is reopened alone: Chrome answered, so it is
+// not relaunched.
+func TestRunWindowsTabGoneMidNavigate(t *testing.T) {
+	fake := &cdpFake{navigate: func(n int) navReply { return navReply{gone: n == 1} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, done := runFake(t, ctx, fake)
+
+	waitFor(t, "the gone tab to be reopened and loaded", func() bool { return fake.seen("Page.navigate") >= 2 })
+	select {
+	case err := <-done:
+		t.Fatalf("runWindows ended after a tab was closed mid-navigation: %v", err)
+	default:
+	}
+	if n := fake.seen("Target.createTarget"); n != 2 {
+		t.Errorf("createTarget calls = %d, want 2", n)
+	}
+	waitFor(t, "the reopened tab to register", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.guilds["111"].window != nil && len(r.bySession) == 1
+	})
 }

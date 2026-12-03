@@ -18,6 +18,7 @@ import (
 	"github.com/alxmyth/guildtap/event"
 	"github.com/alxmyth/guildtap/internal/api"
 	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/cdp"
 	"github.com/alxmyth/guildtap/internal/config"
 	"github.com/alxmyth/guildtap/internal/gateway"
 	"github.com/alxmyth/guildtap/internal/hub"
@@ -217,7 +218,8 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		// An open runs here, between selects, and can take 2 × callTimeout:
+		// An open runs here, between selects, and can take 3 × callTimeout
+		// (open, navigate, and close a tab that failed to load):
 		// reopens and reload ticks wait for it. A shutdown or a Chrome exit
 		// waits little, since either ends the open's CDP calls.
 		next, err := r.openNext(pending, open)
@@ -286,21 +288,51 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 		r.log.Info("tab opened", "guild", g.guildID, "url", g.channelURL())
 		return nil
 	}
+	if ctx.Err() != nil {
+		return nil // shutting down: runWindows returns at its next select
+	}
 	if !r.isWindow(g, win) {
 		return nil // lost while navigating; WindowLost queued its reopen
 	}
-	// A page that fails to load (Chrome reports errorText, e.g. while the
-	// network is down) is retried in a fresh tab, leaving Chrome and the
-	// other guilds running: closing the tab makes Chrome report it lost,
-	// and WindowLost queues the reopen. Only a tab that cannot be closed,
-	// which means Chrome no longer answers, ends the session.
+	if !chromeAnswered(err) {
+		// The navigation timed out or the connection is gone: Chrome no
+		// longer answers, and relaunching it resets every window.
+		return err
+	}
+	// The page failed to load (errorText, e.g. while the network is down),
+	// or Chrome refused to navigate a tab closed or crashed meanwhile. The
+	// tab is retried in a fresh one, leaving Chrome and the other guilds
+	// running: closing it makes Chrome report it lost, and WindowLost
+	// queues the reopen.
 	r.log.Warn("tab failed to load; reopening it", "guild", g.guildID, "err", err)
 	cctx, cancel = context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	if cerr := chrome.CloseWindow(cctx, win); cerr != nil {
-		return fmt.Errorf("%w (closing the tab: %v)", err, cerr)
+	cerr := chrome.CloseWindow(cctx, win)
+	switch {
+	case cerr == nil || ctx.Err() != nil:
+		return nil
+	case chromeAnswered(cerr):
+		// Chrome no longer has the tab, and the event that reports its
+		// loss may not have been routed yet. Forgetting it here queues the
+		// reopen either way; the loss reported later, or already, finds no
+		// window to reopen.
+		r.WindowLost(win)
+		return nil
 	}
-	return nil
+	// Only a tab that cannot be closed, because Chrome no longer answers,
+	// ends the session.
+	return fmt.Errorf("%w (closing the tab: %v)", err, cerr)
+}
+
+// chromeAnswered reports whether err is Chrome's answer to a call, a page
+// that failed to load or a protocol error, rather than a call that timed
+// out or a connection that is gone.
+func chromeAnswered(err error) bool {
+	if errors.Is(err, browser.ErrPageLoad) {
+		return true
+	}
+	_, ok := errors.AsType[*cdp.Error](err)
+	return ok
 }
 
 // isWindow reports whether win is still g's registered window.

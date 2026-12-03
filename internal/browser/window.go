@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -91,8 +92,14 @@ func (c *Chrome) open(ctx context.Context, label, url string, newWindow bool) (*
 	return w, nil
 }
 
+// ErrPageLoad means Chrome answered a navigation but the page did not load
+// (errorText, e.g. net::ERR_INTERNET_DISCONNECTED): Chrome itself is
+// responsive.
+var ErrPageLoad = errors.New("browser: page failed to load")
+
 // Navigate loads url in the window. Chrome reports a blocked or failed
-// navigation through errorText rather than a protocol error.
+// navigation through errorText rather than a protocol error; Navigate
+// returns that as ErrPageLoad.
 func (c *Chrome) Navigate(ctx context.Context, w *Window, url string) error {
 	var res struct {
 		ErrorText string `json:"errorText"`
@@ -101,7 +108,7 @@ func (c *Chrome) Navigate(ctx context.Context, w *Window, url string) error {
 		return err
 	}
 	if res.ErrorText != "" {
-		return fmt.Errorf("browser: navigate %s: %s", url, res.ErrorText)
+		return fmt.Errorf("%w: %s: %s", ErrPageLoad, url, res.ErrorText)
 	}
 	return nil
 }
