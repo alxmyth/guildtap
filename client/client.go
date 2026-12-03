@@ -80,7 +80,7 @@ type Options struct {
 	// stops Run with ErrProtocol.
 	MaxEventBytes int
 	// RetryMin and RetryMax bound the reconnect delay, by default 250 ms
-	// and 5 s. Failed attempts double the delay up to RetryMax; the
+	// and the larger of 5 s and RetryMin. Failed attempts double the delay up to RetryMax; the
 	// service's retry hint is clamped to the same range.
 	RetryMin time.Duration
 	RetryMax time.Duration
@@ -129,7 +129,7 @@ func New(opts Options) (*Client, error) {
 		opts.RetryMin = 250 * time.Millisecond
 	}
 	if opts.RetryMax == 0 {
-		opts.RetryMax = 5 * time.Second
+		opts.RetryMax = max(5*time.Second, opts.RetryMin)
 	}
 	if opts.RetryMax < opts.RetryMin {
 		return nil, fmt.Errorf("client: RetryMax must be at least RetryMin")
