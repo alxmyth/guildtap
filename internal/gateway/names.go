@@ -6,8 +6,10 @@ import (
 )
 
 // Names caches guild, channel and role display names learned from READY,
-// GUILD_CREATE and CHANNEL_UPDATE. Only the names are kept; READY's other
-// contents (user email, session ID, …) are never retained.
+// GUILD_CREATE, CHANNEL_CREATE and CHANNEL_UPDATE. Other dispatches are not
+// followed, so a renamed guild and a new or renamed role keep their old name,
+// or none, until the next READY or GUILD_CREATE. Only the names are kept;
+// READY's other contents (user email, session ID, …) are never retained.
 type Names struct {
 	mu       sync.RWMutex
 	guilds   map[string]string
@@ -15,6 +17,7 @@ type Names struct {
 	roles    map[string]string
 }
 
+// NewNames returns an empty cache.
 func NewNames() *Names {
 	return &Names{guilds: map[string]string{}, channels: map[string]string{}, roles: map[string]string{}}
 }
@@ -86,9 +89,14 @@ func learn(m map[string]string, e named) {
 	}
 }
 
-func (n *Names) Guild(id string) string   { return n.get(n.guilds, id) }
+// Guild returns the guild's name, or "" when it is unknown.
+func (n *Names) Guild(id string) string { return n.get(n.guilds, id) }
+
+// Channel returns the channel's name, or "" when it is unknown.
 func (n *Names) Channel(id string) string { return n.get(n.channels, id) }
-func (n *Names) Role(id string) string    { return n.get(n.roles, id) }
+
+// Role returns the role's name, or "" when it is unknown.
+func (n *Names) Role(id string) string { return n.get(n.roles, id) }
 
 func (n *Names) get(m map[string]string, id string) string {
 	n.mu.RLock()
