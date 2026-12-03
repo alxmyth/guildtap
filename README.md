@@ -45,9 +45,10 @@ buffer resets on restart.
 
 > [!WARNING]
 > Guildtap reads Discord through a user account signed in to a dedicated Chrome
-> profile. It is not a Discord bot. **Discord's terms prohibit automating user
-> accounts, and accounts can be terminated for it.** Use Guildtap at your own
-> risk, with an account you can afford to lose.
+> profile. It is not a Discord bot. **Discord's rules prohibit self-bots and
+> scraping without its written consent, and accounts can be terminated for
+> breaking them.** Use Guildtap at your own risk, with an account you can afford
+> to lose.
 >
 > Guildtap is not affiliated with or endorsed by Discord.
 >
@@ -151,8 +152,6 @@ and links as untrusted input.
   and local files.
 - [Run in the background on macOS](docs/operations.md#run-in-the-background-on-macos)
   using launchd.
-- [Upgrade from discord-watch](docs/operations.md#upgrading-from-discord-watch)
-  if you used an earlier build under that name.
 - [Architecture](docs/architecture.md) for how capture and subscribers fit
   together.
 - [Delivery measurements](docs/performance.md) for the local benchmark and its

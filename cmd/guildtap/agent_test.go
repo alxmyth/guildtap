@@ -187,7 +187,7 @@ func TestInstallAgent(t *testing.T) {
 
 func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	home, dir := installEnv(t, validConfig)
-	logDir := filepath.Join(home, ".local", "share", "discord-watch", "logs")
+	logDir := filepath.Join(home, ".local", "share", "guildtap", "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +211,6 @@ func TestInstallAgentTightensExistingLogs(t *testing.T) {
 	assertMode(t, stderrLog, 0o600)
 	if b, err := os.ReadFile(stderrLog); err != nil || string(b) != "earlier run\n" {
 		t.Errorf("stderr.log = %q (err %v), want its earlier contents kept", b, err)
-	}
-	if _, err := os.Lstat(filepath.Join(home, ".local", "share", "guildtap")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("legacy install created a new state root: %v", err)
 	}
 }
 

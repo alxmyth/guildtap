@@ -89,10 +89,8 @@ func parseActOptions(args []string) (actOptions, error) {
 	if err != nil {
 		return o, err
 	}
-	for _, capture := range statepaths.CaptureProfiles(home) {
-		if sameDirectory(o.profile, capture) {
-			return o, errors.New("open-url: action and Discord capture profiles must be separate")
-		}
+	if sameDirectory(o.profile, statepaths.CaptureProfile(home)) {
+		return o, errors.New("open-url: action and Discord capture profiles must be separate")
 	}
 	return o, nil
 }

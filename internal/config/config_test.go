@@ -50,46 +50,15 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadKeepsLegacyStateDefaults(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		both bool
-	}{{"legacy", false}, {"both roots", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			legacy := filepath.Join(home, ".local", "share", "discord-watch")
-			if err := os.MkdirAll(legacy, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if tc.both {
-				if err := os.MkdirAll(filepath.Join(home, ".local", "share", "guildtap"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cfg, err := Load(write(t, minimal))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
-				t.Fatalf("legacy defaults changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
-			}
-		})
-	}
-}
-
-func TestLoadPreservesExplicitLegacyPaths(t *testing.T) {
+func TestLoadExpandsExplicitPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// The legacy root is absent, so defaults would use guildtap. Explicit
-	// settings still keep their original locations and normal ~/ expansion.
-	legacy := filepath.Join(home, ".local", "share", "discord-watch")
-	cfg, err := Load(write(t, minimal+"browser: {profileDir: ~/.local/share/discord-watch/chrome-profile}\nlog: {eventsFile: ~/.local/share/discord-watch/events.jsonl}\n"))
+	cfg, err := Load(write(t, minimal+"browser: {profileDir: ~/state/profile}\nlog: {eventsFile: ~/state/events.jsonl}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Browser.ProfileDir != filepath.Join(legacy, "chrome-profile") || cfg.Log.EventsFile != filepath.Join(legacy, "events.jsonl") {
-		t.Fatalf("explicit paths changed: browser=%+v log=%+v", cfg.Browser, cfg.Log)
+	if cfg.Browser.ProfileDir != filepath.Join(home, "state", "profile") || cfg.Log.EventsFile != filepath.Join(home, "state", "events.jsonl") {
+		t.Fatalf("explicit paths: browser=%+v log=%+v", cfg.Browser, cfg.Log)
 	}
 }
 

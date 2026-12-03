@@ -126,22 +126,3 @@ exported archive, and do not remove files from Git history. Keep profiles, priva
 copies out of public uploads. Use synthetic IDs, names, timestamps and
 `example.com` URLs in shared fixtures and reports; replacing only message text
 can leave identifying metadata or private URL parameters behind.
-
-## Upgrading from discord-watch
-
-Guildtap was previously named discord-watch. Skip this section unless you used
-a build under that name.
-
-- When `~/.local/share/discord-watch` exists, the default paths above stay
-  there, even if `~/.local/share/guildtap` also exists, and so does the open-url
-  example's action profile. Explicit paths in your configuration are kept, and
-  an authenticated profile is never moved automatically.
-- The default configuration file is now `guildtap.yaml`. Rename
-  `discord-watch.yaml` or pass `--config`.
-- Remove any `alerts` block (`ntfyUrl`, `repeatInterval`) so the configuration
-  passes validation. To send notifications, subscribe to message or status
-  events from your own program.
-- The `act` command is gone; use the [open-url example](../examples/open-url/).
-- The launch agent is now `com.guildtap`. Unload the old one with
-  `launchctl bootout gui/$(id -u)/com.discord-watch`, delete
-  `~/Library/LaunchAgents/com.discord-watch.plist`, then run `install-agent`.
