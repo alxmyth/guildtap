@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"time"
 
 	"github.com/alxmyth/guildtap/internal/browser"
+	"github.com/alxmyth/guildtap/internal/config"
 	"github.com/alxmyth/guildtap/internal/statepaths"
 )
 
@@ -23,10 +23,25 @@ func defaultProfileDir() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(statepaths.DataDir(home), "chrome-profile")
+	return statepaths.CaptureProfile(home)
 }
 
 var errNoProfile = errors.New("no Chrome profile directory: pass --profile (the default needs a home directory)")
+
+// browserFlags registers the capture Chrome flags that login and spike share,
+// with the defaults run reads from the config. The returned function gives
+// the parsed options, or errNoProfile when no profile is known.
+func browserFlags(fs *flag.FlagSet) func() (browser.Options, error) {
+	profile := fs.String("profile", defaultProfileDir(), "Chrome profile directory")
+	port := fs.Int("port", config.DefaultDebugPort, "Chrome remote debugging port")
+	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
+	return func() (browser.Options, error) {
+		if *profile == "" {
+			return browser.Options{}, errNoProfile
+		}
+		return browser.Options{ChromePath: *chromePath, ProfileDir: *profile, DebugPort: *port}, nil
+	}
+}
 
 // loginSink discards every event. login observes nothing, but Run must still
 // drain events or Chrome's command responses stall behind them.
@@ -44,22 +59,21 @@ func (loginSink) WindowLost(*browser.Window)                                    
 // account in by hand. Nothing is automated here.
 func runLogin(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
-	profile := fs.String("profile", defaultProfileDir(), "Chrome profile directory")
-	port := fs.Int("port", 9223, "Chrome remote debugging port")
-	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
+	browserOptions := browserFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if *profile == "" {
-		return errNoProfile
+	opts, err := browserOptions()
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	c, err := browser.Launch(ctx, browser.Options{ChromePath: *chromePath, ProfileDir: *profile, DebugPort: *port})
+	c, err := browser.Launch(ctx, opts)
 	if err != nil {
 		return err
 	}

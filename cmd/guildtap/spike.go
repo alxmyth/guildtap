@@ -352,9 +352,7 @@ func truncate(s string, n int) string {
 
 func runSpike(args []string) error {
 	fs := flag.NewFlagSet("spike", flag.ContinueOnError)
-	profile := fs.String("profile", defaultProfileDir(), "Chrome profile directory")
-	port := fs.Int("port", 9223, "Chrome remote debugging port")
-	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
+	browserOptions := browserFlags(fs)
 	outPath := fs.String("out", "spike.jsonl", "JSONL evidence file (appended)")
 	separate := fs.Bool("separate-windows", false, "open each guild in a window of its own instead of as tabs of one window, to compare the layouts")
 	var windows windowFlags
@@ -365,8 +363,9 @@ func runSpike(args []string) error {
 		}
 		return err
 	}
-	if *profile == "" {
-		return errNoProfile
+	opts, err := browserOptions()
+	if err != nil {
+		return err
 	}
 	if len(windows) == 0 {
 		return errors.New("at least one --window GUILD_ID/CHANNEL_ID is required")
@@ -381,7 +380,7 @@ func runSpike(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	c, err := browser.Launch(ctx, browser.Options{ChromePath: *chromePath, ProfileDir: *profile, DebugPort: *port})
+	c, err := browser.Launch(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -408,7 +407,7 @@ func runSpike(args []string) error {
 	// enables only Network and Page.
 	version, _ := c.Version(ctx)
 	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": !*separate,
-		"chrome": version, "profile": *profile, "domainsEnabled": []string{"Network", "Page"}})
+		"chrome": version, "profile": opts.ProfileDir, "domainsEnabled": []string{"Network", "Page"}})
 	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", version, !*separate, windows)
 
 	var all []*spikeWindow

@@ -21,6 +21,10 @@ import (
 // MaxGuilds caps watched guilds (one gateway session each).
 const MaxGuilds = 4
 
+// DefaultDebugPort is the capture Chrome's remote debugging port unless
+// browser.debugPort says otherwise.
+const DefaultDebugPort = 9223
+
 // SubscriberQueueSize is the hub's per-subscriber queue; the replay buffer
 // must be smaller so a replay can never overflow a fresh subscriber.
 const SubscriberQueueSize = 256
@@ -119,11 +123,11 @@ func (c *Config) applyDefaults(home string) {
 		c.API.ReplayMaxAge = 60 * time.Second
 	}
 	if c.Browser.ProfileDir == "" {
-		c.Browser.ProfileDir = filepath.Join(dataDir, "chrome-profile")
+		c.Browser.ProfileDir = statepaths.CaptureProfile(home)
 	}
 	c.Browser.ProfileDir = expandHome(c.Browser.ProfileDir, home)
 	if c.Browser.DebugPort == 0 {
-		c.Browser.DebugPort = 9223
+		c.Browser.DebugPort = DefaultDebugPort
 	}
 	if c.Log.EventsFile == "" {
 		c.Log.EventsFile = filepath.Join(dataDir, "events.jsonl")
