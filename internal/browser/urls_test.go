@@ -9,11 +9,31 @@ func TestRedactURL(t *testing.T) {
 		{"https://discord.com/channels/111/222?", "https://discord.com/channels/111/222"},
 		{"about:blank", "about:blank"},
 		{"chrome-error://chromewebdata/", "chrome-error://chromewebdata/"},
-		// These do not parse, so they are cut as written.
-		{"https://discord.com/%zz?token=LEAK-QUERY", "https://discord.com/%zz"},
-		{"https://LEAK-USER:LEAK-PASS@discord.com/%zz#LEAK-FRAGMENT", "https://discord.com/%zz"},
-		{"https://LEAK-USER@discord.com/a@b/%zz", "https://discord.com/a@b/%zz"},
-		{"https://LEAK-USER@discord.com\\%zz", "https://discord.com\\%zz"},
+		{"https://discord.com/channels/@me/222", "https://discord.com/channels/@me/222"},
+		{"https://discord.com/a%2Fb", "https://discord.com/a%2Fb"},
+		// The path may embed another URL's userinfo.
+		{"https://example.com/https://LEAK-USER:LEAK-PASS@discord.com/x", "https://example.com"},
+		{"https://example.com/LEAK-USER%40discord.com/x", "https://example.com"},
+		// No scheme and host, so there is no telling what the text holds.
+		{"https:LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"https:/LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"https:///LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"blob:https://LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"data:text/html,LEAK-TOKEN", "(redacted URL)"},
+		{"about:LEAK-TOKEN", "(redacted URL)"},
+		{"about:blank?LEAK-QUERY", "(redacted URL)"},
+		{"//LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"/LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
+		{"", "(redacted URL)"},
+		// Unparsable.
+		{"https://discord.com/%zz?token=LEAK-QUERY", "(redacted URL)"},
+		{"https://LEAK-USER:LEAK-PASS@discord.com/%zz#LEAK-FRAGMENT", "(redacted URL)"},
+		{"https:LEAK-USER:LEAK-PASS@discord.com/%zz", "(redacted URL)"},
+		{"https:LEAK-USER:LEAK-PASS@discord.com/%zz/x://y", "(redacted URL)"},
+		{"https:\\\\LEAK-USER:LEAK-PASS@discord.com/%zz", "(redacted URL)"},
+		{"//LEAK-USER:LEAK-PASS@discord.com/%zz", "(redacted URL)"},
+		{"LEAK-USER:LEAK-PASS@discord.com/%zz", "(redacted URL)"},
 	} {
 		if got := RedactURL(tt.raw); got != tt.want {
 			t.Errorf("RedactURL(%q) = %q, want %q", tt.raw, got, tt.want)
