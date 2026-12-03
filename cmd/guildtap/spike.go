@@ -79,13 +79,18 @@ type jsonlWriter struct {
 
 // openEvidence opens the evidence file at path for appending. It may hold
 // message content, so it is owner-only; O_CREATE keeps an existing file's
-// mode, hence the Chmod.
+// mode, hence the Chmod. Anything but a regular file, such as /dev/null, is
+// not the spike's to change and keeps its mode.
 func openEvidence(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := f.Chmod(0o600); err != nil {
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
 		f.Close()
 		return nil, err
 	}

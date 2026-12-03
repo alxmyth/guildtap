@@ -372,9 +372,25 @@ func TestOpenEvidenceTightensAnExistingFile(t *testing.T) {
 	}
 }
 
+// --out /dev/null discards the evidence; its mode is not the spike's to change.
+func TestOpenEvidenceLeavesADeviceAlone(t *testing.T) {
+	before, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := openEvidence(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if after, err := os.Stat(os.DevNull); err != nil || after.Mode() != before.Mode() {
+		t.Errorf("mode = %v (err %v), want %v kept", after.Mode(), err, before.Mode())
+	}
+}
+
 // The evidence is meant to be attached to bug reports.
 func TestRunMarkerOmitsTheProfilePath(t *testing.T) {
-	recs := runFakeSpike(t, func(*fakeChrome) { terminateSelf(t) }, nil)
+	recs := runFakeSpike(t, func(*fakeChrome, string) { terminateSelf(t) }, nil)
 	if got, want := recordKeys(recs[0]), []string{"chrome", "event", "tabs", "ts", "windows"}; recs[0]["event"] != "run_started" || !slices.Equal(got, want) {
 		t.Errorf("run marker = %v, want keys %v", recs[0], want)
 	}
