@@ -1,7 +1,7 @@
 # Subscription API
 
 The API listens on `api.listen` (default `127.0.0.1:7777`, loopback only).
-Every request must carry a `Host` header of `127.0.0.1`, `localhost` or `[::1]`, bare or with the listen port; anything else gets `403 forbidden host` (a DNS-rebinding guard).
+Every request must carry a `Host` header of `127.0.0.1`, `localhost`, `[::1]` or the configured loopback listen IP, bare or with the listen port; anything else gets `403 forbidden host` (a DNS-rebinding guard).
 No CORS headers are sent.
 
 There is no API authentication. Local programs that can connect to the listener
