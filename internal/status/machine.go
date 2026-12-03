@@ -66,7 +66,6 @@ type guild struct {
 type GuildSnapshot struct {
 	State            GuildState
 	Reason           string
-	SocketOpen       bool
 	LastFrame        time.Time
 	LastHeartbeatACK time.Time
 }
@@ -338,7 +337,7 @@ func (m *Machine) Snapshot() Snapshot {
 	reasons := append([]event.Reason{}, m.reasons...)
 	s := Snapshot{Overall: m.overall, Since: m.since, Reasons: reasons, Guilds: map[string]GuildSnapshot{}}
 	for id, g := range m.guilds {
-		s.Guilds[id] = GuildSnapshot{State: g.reported, Reason: g.reason, SocketOpen: g.socketOpen, LastFrame: g.lastFrame, LastHeartbeatACK: g.lastACK}
+		s.Guilds[id] = GuildSnapshot{State: g.reported, Reason: g.reason, LastFrame: g.lastFrame, LastHeartbeatACK: g.lastACK}
 	}
 	return s
 }

@@ -203,10 +203,17 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// testSpacing is the windowSpacing of runFake's Runner. The real one would
+// have every reopen take seconds.
+const testSpacing = 100 * time.Millisecond
+
 // runFake launches a fake Chrome served by fake and runs a test Runner's
-// windows in it until ctx ends. done receives what runWindows returns.
-func runFake(t *testing.T, ctx context.Context, fake *cdpFake) (r *Runner, chrome *browser.Chrome, done chan error) {
+// windows in it, with short waits, until cancel or the end of the test, which
+// waits for runWindows to return. done receives what runWindows returns.
+func runFake(t *testing.T, fake *cdpFake, loadBackoff time.Duration) (r *Runner, chrome *browser.Chrome, done chan error, cancel context.CancelFunc) {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	t.Setenv(fakeChromeRelay, srv.Listener.Addr().String())
@@ -227,9 +234,18 @@ func runFake(t *testing.T, ctx context.Context, fake *cdpFake) (r *Runner, chrom
 	t.Cleanup(func() { chrome.Close() })
 
 	r, _ = newTestRunner(t, testConfig())
+	r.windowSpacing, r.loadBackoff = testSpacing, []time.Duration{loadBackoff}
 	done = make(chan error, 1)
-	go func() { done <- r.runWindows(ctx, chrome) }()
-	return r, chrome, done
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- r.runWindows(ctx, chrome)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-finished
+	})
+	return r, chrome, done, cancel
 }
 
 // TestRunWindowsSupervision runs runWindows against a fake Chrome: a tab
@@ -243,9 +259,7 @@ func TestRunWindowsSupervision(t *testing.T) {
 		}
 		return navReply{}
 	}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	r, chrome, done := runFake(t, ctx, fake)
+	r, chrome, done, _ := runFake(t, fake, 0)
 
 	// The first navigation fails; the tab is closed, reported lost and
 	// reopened after windowSpacing, with no relaunch in between.
@@ -268,7 +282,7 @@ func TestRunWindowsSupervision(t *testing.T) {
 	})
 
 	before := fake.seen("Page.reload")
-	r.reload(ctx, chrome, []string{"111"})
+	r.reload(t.Context(), chrome, []string{"111"})
 	if fake.seen("Page.reload") <= before {
 		t.Error("reload did not reach Chrome")
 	}
@@ -299,9 +313,7 @@ func TestRunWindowsSupervision(t *testing.T) {
 // returned.
 func TestRunWindowsShutdownMidNavigate(t *testing.T) {
 	fake := &cdpFake{navigate: func(int) navReply { return navReply{hang: true} }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	_, _, done := runFake(t, ctx, fake)
+	_, _, done, cancel := runFake(t, fake, 0)
 
 	waitFor(t, "the navigation to start", func() bool { return fake.seen("Page.navigate") == 1 })
 	cancel()
@@ -323,9 +335,7 @@ func TestRunWindowsShutdownMidNavigate(t *testing.T) {
 // not relaunched.
 func TestRunWindowsTabGoneMidNavigate(t *testing.T) {
 	fake := &cdpFake{navigate: func(n int) navReply { return navReply{gone: n == 1} }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	r, _, done := runFake(t, ctx, fake)
+	r, _, done, _ := runFake(t, fake, 0)
 
 	waitFor(t, "the gone tab to be reopened and loaded", func() bool { return fake.seen("Page.navigate") >= 2 })
 	select {
@@ -349,9 +359,7 @@ func TestRunWindowsTabGoneMidNavigate(t *testing.T) {
 func TestRunWindowsRefusedCloseEndsSession(t *testing.T) {
 	fake := &cdpFake{closeRefused: true,
 		navigate: func(int) navReply { return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"} }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	r, _, done := runFake(t, ctx, fake)
+	r, _, done, _ := runFake(t, fake, 0)
 
 	select {
 	case err := <-done:
@@ -373,23 +381,18 @@ func TestRunWindowsRefusedCloseEndsSession(t *testing.T) {
 
 // A page that keeps failing to load, as for as long as the network is
 // down, is not reopened every windowSpacing: each failure in a row waits a
-// relaunchBackoff step longer.
+// loadBackoff step longer.
 func TestRunWindowsBacksOffAPageThatKeepsFailing(t *testing.T) {
-	const step = 3 * time.Second
-	saved := relaunchBackoff
-	relaunchBackoff = []time.Duration{step}
-	t.Cleanup(func() { relaunchBackoff = saved })
+	const step = 2 * time.Second // well over runWindows' 1 s ticker
 	fake := &cdpFake{navigate: func(int) navReply { return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"} }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	_, _, done := runFake(t, ctx, fake)
+	_, _, done, _ := runFake(t, fake, step)
 
 	waitFor(t, "the failed tab to be closed", func() bool { return fake.seen("Target.closeTarget") == 1 })
 	closed := time.Now()
 	waitFor(t, "the failed tab to be reopened", func() bool { return fake.seen("Target.createTarget") >= 2 })
 	// The wait runs from when the open returned, just after the close, so
 	// allow a little slack below windowSpacing + step.
-	if waited, want := time.Since(closed), windowSpacing+step-time.Second; waited < want {
+	if waited, want := time.Since(closed), testSpacing+step-200*time.Millisecond; waited < want {
 		t.Errorf("reopened %v after the failed load, want at least %v (windowSpacing + backoff step)", waited, want)
 	}
 	select {

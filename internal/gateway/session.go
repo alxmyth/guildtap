@@ -14,6 +14,10 @@ type Dispatch struct {
 	ReceivedAt time.Time
 }
 
+// IdentifySpacing is the least time to leave between opening two windows: a
+// user account gets one IDENTIFY per 5 s, and a burst causes reconnect storms.
+const IdentifySpacing = 6 * time.Second
+
 // Handler receives a Session's output. OnDispatch and OnHeartbeatACK come
 // from the session's decode goroutine, OnDecodeError from it or from the
 // goroutine delivering socket events, and the rest from the latter. The two

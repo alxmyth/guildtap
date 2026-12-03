@@ -33,9 +33,6 @@ import (
 var relaunchBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second}
 
 const (
-	// windowSpacing keeps gateway IDENTIFYs apart: a user account gets one
-	// per 5 s, and a burst causes reconnect storms.
-	windowSpacing = 6 * time.Second
 	// profileBusyRetry is the wait while another Chrome owns the profile or
 	// another process owns the debug port.
 	profileBusyRetry = 30 * time.Second
@@ -68,6 +65,11 @@ type Runner struct {
 	// included, kept across relaunches so windowSpacing holds after a crash
 	// too. Only the runChrome goroutine uses it.
 	lastOpen time.Time
+	// windowSpacing keeps window opens, and so gateway IDENTIFYs, apart;
+	// loadBackoff is the extra wait after each failed page load in a row.
+	// Fields so tests can shorten them; fixed while runWindows runs.
+	windowSpacing time.Duration
+	loadBackoff   []time.Duration
 
 	mu        sync.Mutex
 	bySession map[string]*guildRun // by window session ID, while the window is open
@@ -81,12 +83,12 @@ type Runner struct {
 	latencies []int64
 }
 
+// New returns a Runner for the guilds in cfg that tags messages by rs and
+// publishes them and status changes to h. Run starts it.
 func New(cfg *config.Config, rs *rules.Set, h *hub.Hub, log *slog.Logger) *Runner {
-	if log == nil {
-		log = slog.Default()
-	}
 	r := &Runner{cfg: cfg, log: log, rules: rs, hub: h, names: gateway.NewNames(),
 		guilds: map[string]*guildRun{}, lost: make(chan string, config.MaxGuilds),
+		windowSpacing: gateway.IdentifySpacing, loadBackoff: relaunchBackoff,
 		bySession: map[string]*guildRun{}, lostEarly: map[string]bool{}, forgotten: map[string]bool{}, channels: map[string]api.ChannelHealth{}}
 	var ids []string
 	for _, w := range cfg.Watch {
@@ -178,8 +180,8 @@ func (r *Runner) serve(ctx context.Context, ln net.Listener, handler http.Handle
 }
 
 // runChrome launches Chrome and runs its windows until ctx ends, Chrome or
-// its CDP connection goes away, or a tab cannot be created. It reports
-// how long Chrome was up: zero when it did not launch.
+// its CDP connection goes away, or a tab cannot be created, navigated or
+// closed. It reports how long Chrome was up: zero when it did not launch.
 func (r *Runner) runChrome(ctx context.Context) (time.Duration, error) {
 	lctx, cancel := context.WithTimeout(ctx, launchTimeout)
 	chrome, err := browser.Launch(lctx, browser.Options{
@@ -196,7 +198,7 @@ func (r *Runner) runChrome(ctx context.Context) (time.Duration, error) {
 
 // runWindows opens the windows in chrome and keeps them open, reopening and
 // reloading them as needed, until ctx ends, Chrome or its CDP connection
-// goes away, or a tab cannot be created.
+// goes away, or a tab cannot be created, navigated or closed.
 func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 	// Run must be draining events before any window opens. The windows are
 	// forgotten only after Run has returned, so no Sink call can reach a
@@ -230,8 +232,8 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 		// waits little, since either ends the open's CDP calls.
 		next, err := r.openNext(pending, open)
 		if err != nil {
-			// The tab could not be created, or Chrome no longer answers:
-			// relaunching resets every window.
+			// The tab could not be created, or Chrome no longer answers or
+			// refused to close it: relaunching resets every window.
 			return err
 		}
 		pending = next
@@ -241,6 +243,9 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 		case <-chrome.Exited():
 			return fmt.Errorf("chrome exited: %s", chrome.ExitStatus())
 		case <-runDone:
+			if ctx.Err() != nil {
+				return nil // a shutdown ends Run too
+			}
 			return fmt.Errorf("cdp connection ended: %w", runErr)
 		case id := <-r.lost:
 			r.log.Warn("tab lost (discarded, crashed or closed); reopening", "guild", id)
@@ -258,7 +263,7 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 // returns the guilds still pending.
 func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]string, error) {
 	now := time.Now()
-	if now.Sub(r.lastOpen) < windowSpacing {
+	if now.Sub(r.lastOpen) < r.windowSpacing {
 		return pending, nil
 	}
 	i := slices.IndexFunc(pending, func(id string) bool { return !now.Before(r.guilds[id].retryAt) })
@@ -278,8 +283,8 @@ func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]strin
 		// A page that keeps failing to load, e.g. for as long as the
 		// network is down, would otherwise bring a new tab, or a new window
 		// for a lone guild, every windowSpacing. Each failure in a row adds
-		// a longer relaunchBackoff step to the guild's wait.
-		wait := windowSpacing + relaunchBackoff[min(g.loadFailures, len(relaunchBackoff)-1)]
+		// a longer loadBackoff step to the guild's wait.
+		wait := r.windowSpacing + r.loadBackoff[min(g.loadFailures, len(r.loadBackoff)-1)]
 		g.loadFailures++
 		g.retryAt = r.lastOpen.Add(wait)
 		r.log.Warn("tab failed to load; reopening it", "guild", g.guildID, "err", err, "in", wait)
@@ -292,7 +297,7 @@ func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]strin
 }
 
 // errTabFailed reports an open whose page did not load: the tab is closed,
-// or already gone, and WindowLost queues the reopen.
+// or already gone, and WindowLost or forget queues the reopen.
 var errTabFailed = errors.New("tab failed to load")
 
 // openGuildWindow opens a tab at about:blank and registers it, so the
@@ -331,7 +336,7 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 	// or Chrome refused to navigate a tab closed or crashed meanwhile. The
 	// tab is retried in a fresh one, leaving Chrome and the other guilds
 	// running: closing it makes Chrome report it lost, and WindowLost
-	// queues the reopen.
+	// queues the reopen, or forget does when it is already gone.
 	cctx, cancel = context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	cerr := chrome.CloseWindow(cctx, win)
@@ -457,7 +462,9 @@ func (r *Runner) sessionFor(w *browser.Window) *gateway.Session {
 	return nil
 }
 
-// browser.Sink implementation: route to the window's gateway session.
+// Runner implements browser.Sink by routing events to the window's gateway
+// session.
+var _ browser.Sink = (*Runner)(nil)
 
 func (r *Runner) WebSocketCreated(w *browser.Window, id, socketURL string) {
 	if s := r.sessionFor(w); s != nil {
