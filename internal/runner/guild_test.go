@@ -454,6 +454,67 @@ func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
 	}
 }
 
+// A guild whose page keeps failing to load waits longer before each reopen,
+// climbing relaunchBackoff's steps on top of windowSpacing, while other
+// pending guilds open in its place; a page that loads starts it over.
+func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
+	cfg := testConfig()
+	cfg.Watch = append(cfg.Watch, config.Watch{GuildID: "333", ChannelIDs: []string{"444"}})
+	r, _ := newTestRunner(t, cfg)
+	g := r.guilds["111"]
+	failed := fmt.Errorf("%w: %w", errTabFailed, browser.ErrPageLoad)
+	open := func(err error) func(*guildRun) error {
+		return func(*guildRun) error { return err }
+	}
+
+	for i, step := range relaunchBackoff {
+		r.lastOpen = time.Time{}
+		g.retryAt = time.Time{}
+		pending, err := r.openNext([]string{"111"}, open(failed))
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("failure %d: pending %v, err %v; want the reopen left to WindowLost", i+1, pending, err)
+		}
+		if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+step; got != want {
+			t.Fatalf("failure %d: reopen waits %v, want %v", i+1, got, want)
+		}
+	}
+	r.lastOpen, g.retryAt = time.Time{}, time.Time{}
+	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[len(relaunchBackoff)-1]; got != want {
+		t.Fatalf("past the last step: reopen waits %v, want %v", got, want)
+	}
+
+	// Until it is due, the failing guild is passed over for the next one.
+	r.lastOpen = time.Time{}
+	var opened []string
+	record := func(g *guildRun) error {
+		opened = append(opened, g.guildID)
+		return nil
+	}
+	pending, err := r.openNext([]string{"111", "333"}, record)
+	if err != nil || !slices.Equal(opened, []string{"333"}) || !slices.Equal(pending, []string{"111"}) {
+		t.Fatalf("opened %v, pending %v, err %v; want 333 opened and 111 still waiting", opened, pending, err)
+	}
+	r.lastOpen = time.Time{}
+	if pending, err = r.openNext(pending, record); err != nil || len(opened) != 1 || !slices.Equal(pending, []string{"111"}) {
+		t.Fatalf("opened %v, pending %v, err %v; want 111 to wait", opened, pending, err)
+	}
+
+	r.lastOpen, g.retryAt = time.Time{}, time.Time{}
+	if _, err := r.openNext(pending, record); err != nil || !slices.Equal(opened, []string{"333", "111"}) {
+		t.Fatalf("opened %v, err %v; want 111 opened once due", opened, err)
+	}
+	r.lastOpen = time.Time{}
+	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[0]; got != want {
+		t.Fatalf("after a page that loaded: reopen waits %v, want %v", got, want)
+	}
+}
+
 // The relaunch backoff climbs only through a crash loop: a Chrome session
 // that stayed up for stableRun starts it over, and a busy profile or debug
 // port, where Chrome never ran, leaves it where it was.

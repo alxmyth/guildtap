@@ -337,3 +337,27 @@ func TestRunWindowsTabGoneMidNavigate(t *testing.T) {
 		return r.guilds["111"].window != nil && len(r.bySession) == 1
 	})
 }
+
+// A page that keeps failing to load, as for as long as the network is
+// down, is not reopened every windowSpacing: each failure in a row waits a
+// relaunchBackoff step longer.
+func TestRunWindowsBacksOffAPageThatKeepsFailing(t *testing.T) {
+	saved := relaunchBackoff
+	relaunchBackoff = []time.Duration{time.Minute}
+	t.Cleanup(func() { relaunchBackoff = saved })
+	fake := &cdpFake{navigate: func(int) navReply { return navReply{errorText: "net::ERR_INTERNET_DISCONNECTED"} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _, done := runFake(t, ctx, fake)
+
+	waitFor(t, "the failed tab to be closed", func() bool { return fake.seen("Target.closeTarget") == 1 })
+	time.Sleep(windowSpacing + 2*time.Second)
+	if n := fake.seen("Target.createTarget"); n != 1 {
+		t.Errorf("createTarget calls = %d within windowSpacing + 2 s of a failed load, want 1 (no reopen before the backoff)", n)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("runWindows ended after a page failed to load: %v", err)
+	default:
+	}
+}

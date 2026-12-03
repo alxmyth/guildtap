@@ -27,6 +27,13 @@ type guildRun struct {
 	// terminal, so a session never outlives its window.
 	window  *browser.Window
 	session *gateway.Session
+
+	// loadFailures counts the guild's opens in a row whose page did not
+	// load, and retryAt is when the next may start. Only the runChrome
+	// goroutine uses them; they are kept across relaunches, which do not
+	// bring the network back.
+	loadFailures int
+	retryAt      time.Time
 }
 
 func (g *guildRun) channelURL() string {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -209,7 +210,8 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 	}()
 
 	// pending holds guilds waiting for a window; each opens windowSpacing
-	// after the open before it returned.
+	// after the open before it returned, and a guild whose page failed to
+	// load no sooner than its retryAt.
 	var pending []string
 	for _, w := range r.cfg.Watch {
 		pending = append(pending, w.GuildID)
@@ -247,25 +249,47 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 	}
 }
 
-// openNext opens the first pending guild's window with open once
-// windowSpacing has passed since the previous open returned, and returns
-// the guilds still pending.
+// openNext opens the first pending guild's window that is due with open,
+// once windowSpacing has passed since the previous open returned, and
+// returns the guilds still pending.
 func (r *Runner) openNext(pending []string, open func(*guildRun) error) ([]string, error) {
-	if len(pending) == 0 || time.Since(r.lastOpen) < windowSpacing {
+	now := time.Now()
+	if now.Sub(r.lastOpen) < windowSpacing {
 		return pending, nil
 	}
-	id := pending[0]
-	err := open(r.guilds[id])
+	i := slices.IndexFunc(pending, func(id string) bool { return !now.Before(r.guilds[id].retryAt) })
+	if i < 0 {
+		return pending, nil
+	}
+	g := r.guilds[pending[i]]
+	err := open(g)
 	// Spacing runs from the end of the open, navigation included: from its
 	// start, a slow open (a cold Chrome) would bring the next navigation,
 	// and so its IDENTIFY, closer than windowSpacing. A failed open counts
 	// too, so the spacing holds across the relaunch it causes.
 	r.lastOpen = time.Now()
-	if err != nil {
-		return nil, fmt.Errorf("open window for guild %s: %w", id, err)
+	rest := append(pending[:i:i], pending[i+1:]...)
+	switch {
+	case errors.Is(err, errTabFailed):
+		// A page that keeps failing to load, e.g. for as long as the
+		// network is down, would otherwise bring a new tab, or a new window
+		// for a lone guild, every windowSpacing. Each failure in a row adds
+		// a longer relaunchBackoff step to the guild's wait.
+		wait := windowSpacing + relaunchBackoff[min(g.loadFailures, len(relaunchBackoff)-1)]
+		g.loadFailures++
+		g.retryAt = r.lastOpen.Add(wait)
+		r.log.Warn("tab failed to load; reopening it", "guild", g.guildID, "err", err, "in", wait)
+		return rest, nil
+	case err != nil:
+		return nil, fmt.Errorf("open window for guild %s: %w", g.guildID, err)
 	}
-	return pending[1:], nil
+	g.loadFailures = 0
+	return rest, nil
 }
+
+// errTabFailed reports an open whose page did not load: the tab is closed,
+// or already gone, and WindowLost queues the reopen.
+var errTabFailed = errors.New("tab failed to load")
 
 // openGuildWindow opens a tab at about:blank and registers it, so the
 // first gateway socket's creation is observed, then navigates to the
@@ -304,20 +328,21 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 	// tab is retried in a fresh one, leaving Chrome and the other guilds
 	// running: closing it makes Chrome report it lost, and WindowLost
 	// queues the reopen.
-	r.log.Warn("tab failed to load; reopening it", "guild", g.guildID, "err", err)
 	cctx, cancel = context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	cerr := chrome.CloseWindow(cctx, win)
 	switch {
-	case cerr == nil || ctx.Err() != nil:
+	case ctx.Err() != nil:
 		return nil
+	case cerr == nil:
+		return fmt.Errorf("%w: %w", errTabFailed, err)
 	case chromeAnswered(cerr):
 		// Chrome no longer has the tab, and the event that reports its
 		// loss may not have been routed yet. Forgetting it here queues the
 		// reopen either way; the loss reported later, or already, finds no
 		// window to reopen.
 		r.WindowLost(win)
-		return nil
+		return fmt.Errorf("%w: %w", errTabFailed, err)
 	}
 	// Only a tab that cannot be closed, because Chrome no longer answers,
 	// ends the session.
