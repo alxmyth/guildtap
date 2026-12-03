@@ -35,6 +35,14 @@ func TestParseSocketURL(t *testing.T) {
 		{"etf", "wss://gateway.discord.gg/?encoding=etf&v=9&compress=zlib-stream", "", nil, `unsupported encoding "etf"`},
 		{"no compress", "wss://gateway.discord.gg/?encoding=json&v=9", "", nil, `unsupported compression ""`},
 		{"unparsable", "wss://gateway.discord.gg/%zz?token=SECRET", "", ErrSocketURL, ""},
+		{"unparsable regional with port", "wss://gateway-us-east1-b.discord.gg:443/%zz?token=SECRET", "", ErrSocketURL, ""},
+		{"unparsable with userinfo", "wss://user@gateway.discord.gg/%zz", "", ErrSocketURL, ""},
+		// A third-party socket is ignored, as when its URL parses, rather
+		// than reported as a gateway this package cannot decode.
+		{"unparsable other host", "wss://example.com/%zz?token=SECRET", "", ErrNotGateway, ""},
+		{"unparsable other host naming the gateway", "wss://example.com/gateway.discord.gg/%zz", "", ErrNotGateway, ""},
+		{"unparsable remote auth", "wss://remote-auth-gateway.discord.gg/%zz", "", ErrNotGateway, ""},
+		{"unparsable without authority", "gateway.discord.gg/%zz", "", ErrNotGateway, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

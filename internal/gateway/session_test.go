@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -263,5 +264,22 @@ func TestSessionUnsupportedGatewaySocket(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.unsupported) != 1 || len(h.errors) != 0 || len(h.unseen) != 0 || h.frames != 0 {
 		t.Fatalf("unsupported=%v errors=%v unseen=%v frames=%d", h.unsupported, h.errors, h.unseen, h.frames)
+	}
+}
+
+// A third-party socket whose URL does not parse is ignored like any other
+// non-gateway socket; a gateway socket whose URL does not parse is still
+// reported, so its guild never goes unwatched without a word.
+func TestSessionUnparsableSocketURL(t *testing.T) {
+	h := &recHandler{}
+	s := NewSession(h)
+	defer s.Close()
+	s.SocketCreated("r1", "wss://example.com/%zz")
+	s.Frame("r1", 2, []byte{0x78, 0x9c}, time.Now())
+	s.SocketCreated("r2", "wss://gateway.discord.gg/%zz?encoding=json&v=9&compress=zlib-stream")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.unsupported, []string{"r2"}) || len(h.errors) != 0 || len(h.unseen) != 0 || h.frames != 0 {
+		t.Fatalf("unsupported=%v errors=%v unseen=%v frames=%d; want only the gateway socket reported", h.unsupported, h.errors, h.unseen, h.frames)
 	}
 }

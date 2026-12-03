@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // gatewayHost matches gateway.discord.gg and regional resume hosts such as
@@ -27,8 +28,8 @@ const (
 // (voice sockets, third-party sockets). Frames for such sockets are ignored.
 var ErrNotGateway = errors.New("gateway: not a gateway socket")
 
-// ErrSocketURL marks a socket URL that does not parse. It stands in for the
-// parser's error, which quotes the whole URL, query string and any token in
+// ErrSocketURL marks a gateway socket URL that does not parse. It stands in
+// for the parser's error, which quotes the whole URL, query string and any token in
 // it included, so that no Handler can log the URL by mistake.
 var ErrSocketURL = errors.New("gateway: socket URL does not parse")
 
@@ -38,7 +39,13 @@ var ErrSocketURL = errors.New("gateway: socket URL does not parse")
 func ParseSocketURL(raw string) (Compression, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", ErrSocketURL
+		// A page's other sockets are ignored whether or not their URL
+		// parses; only a gateway socket's must be reported, since its
+		// guild would otherwise go unwatched without a word.
+		if gatewayHost.MatchString(rawHost(raw)) {
+			return "", ErrSocketURL
+		}
+		return "", ErrNotGateway
 	}
 	if !gatewayHost.MatchString(u.Hostname()) {
 		return "", ErrNotGateway
@@ -54,4 +61,22 @@ func ParseSocketURL(raw string) (Compression, error) {
 	default:
 		return "", fmt.Errorf("gateway: unsupported compression %q", string(comp))
 	}
+}
+
+// rawHost returns the host of a URL that url.Parse rejects, read from its
+// authority as written: after "://", before any path, query or fragment,
+// without userinfo or port. It returns "" when raw has no authority.
+func rawHost(raw string) string {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if i := strings.LastIndex(rest, "@"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	host, _, _ := strings.Cut(rest, ":")
+	return host
 }
