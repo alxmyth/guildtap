@@ -283,3 +283,91 @@ func TestSessionUnparsableSocketURL(t *testing.T) {
 		t.Fatalf("unsupported=%v errors=%v unseen=%v frames=%d; want only the gateway socket reported", h.unsupported, h.errors, h.unseen, h.frames)
 	}
 }
+
+// gatedHandler blocks OnFrame and OnDecodeError until release is closed.
+type gatedHandler struct {
+	recHandler
+	entered chan struct{} // receives once per blocked call
+	release chan struct{}
+}
+
+func newGatedHandler() *gatedHandler {
+	return &gatedHandler{entered: make(chan struct{}, 8), release: make(chan struct{})}
+}
+
+func (h *gatedHandler) OnFrame(at time.Time) {
+	h.entered <- struct{}{}
+	<-h.release
+	h.recHandler.OnFrame(at)
+}
+
+func (h *gatedHandler) OnDecodeError(id string, err error) {
+	h.entered <- struct{}{}
+	<-h.release
+	h.recHandler.OnDecodeError(id, err)
+}
+
+// blocksUntilReleased runs f and fails if it returns before h is released.
+func blocksUntilReleased(t *testing.T, h *gatedHandler, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		f()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Errorf("%s returned while a Handler call was in flight", what)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(h.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s did not return", what)
+	}
+}
+
+// Close may run on another goroutine than the socket events: it must wait
+// for an event already being handled, whose callback would otherwise come
+// after Close returned.
+func TestSessionCloseWaitsForInputInFlight(t *testing.T) {
+	h := newGatedHandler()
+	s := NewSession(h)
+	s.SocketCreated("r1", gatewayURL)
+	input := make(chan struct{})
+	go func() {
+		defer close(input)
+		s.Frame("r1", 1, []byte("text"), time.Now())
+	}()
+	<-h.entered
+	blocksUntilReleased(t, h, "Close", s.Close)
+	<-input
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.frames != 1 || len(h.errors) != 0 {
+		t.Errorf("frames=%d errors=%v; want the one frame and no error after Close", h.frames, h.errors)
+	}
+}
+
+// A socket that replaces one whose stream failed must not start decoding
+// while the failure is still being reported.
+func TestSessionNewSocketWaitsForDecodeError(t *testing.T) {
+	h := newGatedHandler()
+	s := NewSession(h)
+	defer s.Close()
+	s.SocketCreated("r1", gatewayURL)
+	s.mu.Lock()
+	st := s.stream
+	s.mu.Unlock()
+	// Pushed straight to the stream, so only the decode goroutine can
+	// report the failure.
+	_ = st.Push([]byte("not a zlib stream"))
+	<-h.entered
+	blocksUntilReleased(t, h, "SocketCreated", func() { s.SocketCreated("r2", gatewayURL) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.errors) != 1 || !slices.Equal(h.opened, []string{"r1", "r2"}) {
+		t.Errorf("errors=%v opened=%v", h.errors, h.opened)
+	}
+}
