@@ -74,6 +74,9 @@ type Runner struct {
 	// lostEarly holds the session IDs of windows lost before register saw
 	// them, for register to refuse.
 	lostEarly map[string]bool
+	// forgotten holds the session IDs of windows forget dropped before
+	// Chrome's loss report was routed, for WindowLost to ignore.
+	forgotten map[string]bool
 	channels  map[string]api.ChannelHealth
 	latencies []int64
 }
@@ -84,7 +87,7 @@ func New(cfg *config.Config, rs *rules.Set, h *hub.Hub, log *slog.Logger) *Runne
 	}
 	r := &Runner{cfg: cfg, log: log, rules: rs, hub: h, names: gateway.NewNames(),
 		guilds: map[string]*guildRun{}, lost: make(chan string, config.MaxGuilds),
-		bySession: map[string]*guildRun{}, lostEarly: map[string]bool{}, channels: map[string]api.ChannelHealth{}}
+		bySession: map[string]*guildRun{}, lostEarly: map[string]bool{}, forgotten: map[string]bool{}, channels: map[string]api.ChannelHealth{}}
 	var ids []string
 	for _, w := range cfg.Watch {
 		ids = append(ids, w.GuildID)
@@ -339,10 +342,8 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 		return fmt.Errorf("%w: %w", errTabFailed, err)
 	case targetGone(cerr):
 		// Chrome no longer has the tab, and the event that reports its
-		// loss may not have been routed yet. Forgetting it here queues the
-		// reopen either way; the loss reported later, or already, finds no
-		// window to reopen.
-		r.WindowLost(win)
+		// loss may not have been routed yet.
+		r.forget(win)
 		return fmt.Errorf("%w: %w", errTabFailed, err)
 	}
 	// A tab that cannot be closed ends the session: Chrome no longer
@@ -425,7 +426,7 @@ func (r *Runner) resetWindows() {
 		sessions = append(sessions, g.session)
 		g.window, g.session = nil, nil
 	}
-	r.bySession, r.lostEarly = map[string]*guildRun{}, map[string]bool{}
+	r.bySession, r.lostEarly, r.forgotten = map[string]*guildRun{}, map[string]bool{}, map[string]bool{}
 	r.mu.Unlock()
 	for _, s := range sessions {
 		s.Close()
@@ -504,19 +505,53 @@ func (r *Runner) RequestSent(w *browser.Window, reqURL string) {
 // reopen.
 func (r *Runner) WindowLost(w *browser.Window) {
 	r.mu.Lock()
-	g := r.bySession[w.SessionID]
-	var s *gateway.Session
-	if g != nil {
-		delete(r.bySession, w.SessionID)
-		s = g.session
-		g.window, g.session = nil, nil
-	} else {
-		r.lostEarly[w.SessionID] = true
+	g, s := r.dropLocked(w.SessionID)
+	if g == nil {
+		if r.forgotten[w.SessionID] {
+			delete(r.forgotten, w.SessionID)
+		} else {
+			r.lostEarly[w.SessionID] = true
+		}
 	}
 	r.mu.Unlock()
-	if g == nil {
-		return
+	if g != nil {
+		r.closeLost(g, s)
 	}
+}
+
+// forget drops a registered window whose tab Chrome says is gone and queues
+// its reopen, as WindowLost does. Chrome's own loss report for it, once
+// routed, is then ignored rather than taken for a window lost before
+// register. If that report has already been handled, there is nothing left
+// to do.
+func (r *Runner) forget(w *browser.Window) {
+	r.mu.Lock()
+	g, s := r.dropLocked(w.SessionID)
+	if g != nil {
+		r.forgotten[w.SessionID] = true
+	}
+	r.mu.Unlock()
+	if g != nil {
+		r.closeLost(g, s)
+	}
+}
+
+// dropLocked unregisters the window with the session ID, if any, and
+// returns its guild and gateway session. r.mu must be held.
+func (r *Runner) dropLocked(sessionID string) (*guildRun, *gateway.Session) {
+	g := r.bySession[sessionID]
+	if g == nil {
+		return nil, nil
+	}
+	delete(r.bySession, sessionID)
+	s := g.session
+	g.window, g.session = nil, nil
+	return g, s
+}
+
+// closeLost closes a dropped window's session and queues its reopen. It
+// runs without r.mu, since Close waits for the decode goroutine.
+func (r *Runner) closeLost(g *guildRun, s *gateway.Session) {
 	s.Close()
 	// A closed session reports no OnSocketClosed; report it here.
 	r.machine.SocketClosed(g.guildID)

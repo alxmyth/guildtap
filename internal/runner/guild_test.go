@@ -385,6 +385,35 @@ func TestWindowLostBeforeRegisterIsReopened(t *testing.T) {
 	}
 }
 
+// A window the runner forgets itself, because Chrome said its tab is gone,
+// is reopened once, and Chrome's loss report for it, routed before or after,
+// leaves no lostEarly or forgotten entry behind.
+func TestForgottenWindowLeavesNoStaleLoss(t *testing.T) {
+	for _, reportFirst := range []bool{false, true} {
+		r, g, _ := testRunner(t)
+		win := &browser.Window{SessionID: "s1", Label: "111"}
+		if !r.register(g, win) {
+			t.Fatal("register refused a new window")
+		}
+		if reportFirst {
+			r.WindowLost(win)
+			r.forget(win)
+		} else {
+			r.forget(win)
+			r.WindowLost(win)
+		}
+		r.mu.Lock()
+		lostEarly, forgotten, open := len(r.lostEarly), len(r.forgotten), len(r.bySession)
+		r.mu.Unlock()
+		if lostEarly != 0 || forgotten != 0 || open != 0 {
+			t.Errorf("report first %v: lostEarly %d, forgotten %d, open %d; want none", reportFirst, lostEarly, forgotten, open)
+		}
+		if n := len(r.lost); n != 1 {
+			t.Errorf("report first %v: %d reopens queued, want 1", reportFirst, n)
+		}
+	}
+}
+
 func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	r, g, _ := testRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
