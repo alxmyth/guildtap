@@ -21,7 +21,6 @@ type rule struct {
 // Set is a compiled rule list.
 type Set struct {
 	rules []rule
-	names []string
 	known map[string]bool
 }
 
@@ -40,7 +39,6 @@ func Compile(cfg []config.Rule) (*Set, error) {
 			r.re = re
 		}
 		s.rules = append(s.rules, r)
-		s.names = append(s.names, c.Name)
 		s.known[c.Name] = true
 	}
 	return s, nil
@@ -56,9 +54,6 @@ func toSet(ids []string) map[string]bool {
 	}
 	return m
 }
-
-// Names lists rule names in config order.
-func (s *Set) Names() []string { return append([]string(nil), s.names...) }
 
 // Known reports whether a rule name exists.
 func (s *Set) Known(name string) bool { return s.known[name] }
@@ -82,7 +77,7 @@ func (s *Set) Match(e *event.Message) []string {
 		}
 		if r.re != nil {
 			if !joined {
-				text, joined = MatchText(e), true
+				text, joined = matchText(e), true
 			}
 			if !r.re.MatchString(text) {
 				continue
@@ -102,10 +97,10 @@ func mentionsAny(e *event.Message, roles map[string]bool) bool {
 	return false
 }
 
-// MatchText joins every human-readable field a pattern can match against.
+// matchText joins every human-readable field a pattern can match against.
 // Component, embed and attachment URLs are deliberately excluded (a URL in
 // the raw content is still there); consumers read links[] instead.
-func MatchText(e *event.Message) string {
+func matchText(e *event.Message) string {
 	var b strings.Builder
 	b.WriteString(e.ContentText)
 	b.WriteByte('\n')
