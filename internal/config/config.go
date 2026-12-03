@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/alxmyth/guildtap/internal/snowflake"
 	"github.com/alxmyth/guildtap/internal/statepaths"
 	"gopkg.in/yaml.v3"
 )
@@ -24,10 +25,12 @@ const MaxGuilds = 4
 // browser.debugPort says otherwise.
 const DefaultDebugPort = 9223
 
-// SubscriberQueueSize is the hub's per-subscriber queue; the replay buffer
-// must be smaller so a replay can never overflow a fresh subscriber.
+// SubscriberQueueSize is the hub's per-subscriber queue. The replay buffer must
+// be smaller; the hub also leaves part of the queue free for live events, so it
+// replays slightly fewer than the largest buffer allowed here.
 const SubscriberQueueSize = 256
 
+// Config is the parsed guildtap.yaml. Load fills in the defaults.
 type Config struct {
 	API     API     `yaml:"api"`
 	Browser Browser `yaml:"browser"`
@@ -36,23 +39,27 @@ type Config struct {
 	Log     Log     `yaml:"log"`
 }
 
+// API configures the subscription server.
 type API struct {
 	Listen           string        `yaml:"listen"`
 	ReplayBufferSize int           `yaml:"replayBufferSize"`
 	ReplayMaxAge     time.Duration `yaml:"replayMaxAge"`
 }
 
+// Browser configures the capture Chrome.
 type Browser struct {
 	ChromePath string `yaml:"chromePath"`
 	ProfileDir string `yaml:"profileDir"`
 	DebugPort  int    `yaml:"debugPort"`
 }
 
+// Watch lists the channels to capture in one guild.
 type Watch struct {
 	GuildID    string   `yaml:"guildId"`
 	ChannelIDs []string `yaml:"channelIds"`
 }
 
+// Rule tags messages that satisfy every criterion it sets.
 type Rule struct {
 	Name       string   `yaml:"name"`
 	ChannelIDs []string `yaml:"channelIds"`
@@ -61,6 +68,7 @@ type Rule struct {
 	Pattern    string   `yaml:"pattern"`
 }
 
+// Log configures the event log.
 type Log struct {
 	EventsFile string `yaml:"eventsFile"`
 }
@@ -126,7 +134,7 @@ func (c *Config) applyDefaults(home string) {
 
 func (c *Config) validate() error {
 	if len(c.Watch) == 0 {
-		return fmt.Errorf("watch: at least one guild is required")
+		return errors.New("watch: at least one guild is required")
 	}
 	if len(c.Watch) > MaxGuilds {
 		return fmt.Errorf("watch: at most %d guilds are supported, got %d", MaxGuilds, len(c.Watch))
@@ -137,6 +145,9 @@ func (c *Config) validate() error {
 		if w.GuildID == "" {
 			return fmt.Errorf("watch[%d].guildId: required", i)
 		}
+		if err := checkID(w.GuildID); err != nil {
+			return fmt.Errorf("watch[%d].guildId: %w", i, err)
+		}
 		if guilds[w.GuildID] {
 			return fmt.Errorf("watch[%d].guildId: duplicate guild %s", i, w.GuildID)
 		}
@@ -145,6 +156,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("watch[%d].channelIds: at least one channel is required", i)
 		}
 		for _, ch := range w.ChannelIDs {
+			if err := checkID(ch); err != nil {
+				return fmt.Errorf("watch[%d].channelIds: %w", i, err)
+			}
 			if prev, dup := channels[ch]; dup {
 				return fmt.Errorf("watch[%d].channelIds: channel %s already listed under watch[%d]", i, ch, prev)
 			}
@@ -167,6 +181,16 @@ func (c *Config) validate() error {
 		for _, ch := range r.ChannelIDs {
 			if _, ok := channels[ch]; !ok {
 				return fmt.Errorf("rules[%d].channelIds: channel %s is not in watch (dead rule)", i, ch)
+			}
+		}
+		for _, id := range r.AuthorIDs {
+			if err := checkID(id); err != nil {
+				return fmt.Errorf("rules[%d].authorIds: %w", i, err)
+			}
+		}
+		for _, id := range r.RoleIDs {
+			if err := checkID(id); err != nil {
+				return fmt.Errorf("rules[%d].roleIds: %w", i, err)
 			}
 		}
 		if r.Pattern != "" {
@@ -198,6 +222,16 @@ func (c *Config) validate() error {
 	}
 	if c.API.ReplayMaxAge <= 0 {
 		return fmt.Errorf("api.replayMaxAge: %s must be positive", c.API.ReplayMaxAge)
+	}
+	return nil
+}
+
+// checkID rejects a value that cannot be a Discord ID, such as a name or a
+// pasted URL. It would never match, and guild and channel IDs become part of
+// the URL Chrome opens.
+func checkID(id string) error {
+	if _, err := snowflake.Time(id); err != nil {
+		return fmt.Errorf("%q is not a Discord ID (digits only)", id)
 	}
 	return nil
 }
