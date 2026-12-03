@@ -235,7 +235,7 @@ func (l *linkSet) addAll(text string) {
 		}
 		start, end := pos+loc[0], pos+loc[1]
 		u := trimURL(text[:start], text[start:end])
-		if !strings.HasSuffix(u, "://") {
+		if strings.Index(u, "://")+len("://") < len(u) { // not a bare scheme
 			l.add(u)
 		}
 		// The cut-off part is searched again: in "[https://a](https://b)"
@@ -256,6 +256,10 @@ func trimURL(before, match string) string {
 	if strings.HasSuffix(before, "'") {
 		// The URL is quoted, so the next quote is not part of it.
 		rest, _, _ = strings.Cut(rest, "'")
+	}
+	// A host has no apostrophe, so one there belongs to the sentence.
+	if i := strings.IndexAny(rest, "'/?#"); i >= 0 && rest[i] == '\'' {
+		rest = rest[:i]
 	}
 	round, square := 0, 0
 scan:
