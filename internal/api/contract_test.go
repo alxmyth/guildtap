@@ -14,7 +14,7 @@ import (
 // keys and zero/null/empty values fixed when refactoring the implementation.
 const schema1Message = `{
   "schema":1,"type":"message","id":"CURSOR","messageId":"m1",
-  "createdAt":"2025-01-01T00:00:00Z","receivedAt":"2025-01-01T00:00:00.001Z",
+  "createdAt":"2026-01-02T12:00:00Z","receivedAt":"2026-01-02T12:00:00.001Z",
   "latencyMs":0,"replayed":false,
   "guild":{"id":"g1","name":"Guild"},"channel":{"id":"c1","name":"Channel"},
   "author":{"id":"a1","name":"Author","bot":false},"content":"hello","contentText":"hello",
@@ -38,9 +38,9 @@ const schema1ZeroMessage = `{
 }`
 
 const schema1Status = `{
-  "schema":1,"type":"status","id":"CURSOR","at":"2025-01-01T00:00:00Z",
+  "schema":1,"type":"status","id":"CURSOR","at":"2026-01-02T12:00:00Z",
   "state":"degraded","previous":"ok","reasons":[{"guildId":"g1","reason":"stale"}],
-  "since":"2025-01-01T00:00:00Z"
+  "since":"2026-01-02T12:00:00Z"
 }`
 
 const schema1ZeroStatus = `{
