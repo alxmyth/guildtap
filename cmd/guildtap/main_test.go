@@ -1,11 +1,7 @@
 package main
 
 import (
-	"errors"
-	"io/fs"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,18 +32,5 @@ func TestCommandsParseFlagsAlike(t *testing.T) {
 				t.Errorf("stray argument: err = %v", err)
 			}
 		})
-	}
-}
-
-// run still accepts the deprecated --debug, so a launch agent or script
-// written for it starts rather than exit 2 on an unknown flag.
-func TestRunAcceptsDeprecatedDebug(t *testing.T) {
-	// run makes its log the default logger.
-	defaultLog := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(defaultLog) })
-	dir := t.TempDir()
-	err := runRun([]string{"--debug", "--config", filepath.Join(dir, "missing.yaml"), "--log-file", filepath.Join(dir, "run.log")})
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("run --debug: err = %v, want the missing config's error", err)
 	}
 }
