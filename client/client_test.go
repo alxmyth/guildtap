@@ -371,6 +371,13 @@ func TestOptions(t *testing.T) {
 	if c.url != "http://127.0.0.1:7777/events" {
 		t.Fatalf("default URL = %q", c.url)
 	}
+	c, err = New(Options{RetryMin: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("RetryMin alone above the default RetryMax: %v", err)
+	}
+	if c.retryMax != 10*time.Second {
+		t.Fatalf("default RetryMax = %v, want RetryMin", c.retryMax)
+	}
 	if err := c.Run(context.Background(), nil); err == nil {
 		t.Fatal("nil output accepted")
 	}

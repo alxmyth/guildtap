@@ -1,18 +1,17 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 
 	"github.com/alxmyth/guildtap/internal/config"
-	"github.com/alxmyth/guildtap/internal/rules"
 )
 
 // runCheckConfig performs the same configuration and rule checks as run without
-// starting Chrome, opening a listener, or creating service files.
+// starting Chrome, opening a listener, or creating service files. config.Load
+// owns every check, including that each rule pattern compiles.
 func runCheckConfig(args []string) error {
 	return checkConfig(args, os.Stdout)
 }
@@ -20,22 +19,12 @@ func runCheckConfig(args []string) error {
 func checkConfig(args []string, output io.Writer) error {
 	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
 	cfgPath := fs.String("config", "guildtap.yaml", "config file")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return errors.New("check-config: unexpected positional arguments")
-	}
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
+	if _, err := config.Load(*cfgPath); err != nil {
 		return fmt.Errorf("check-config: %w", err)
 	}
-	if _, err := rules.Compile(cfg.Rules); err != nil {
-		return fmt.Errorf("check-config: %w", err)
-	}
-	_, err = fmt.Fprintln(output, "configuration valid")
+	_, err := fmt.Fprintln(output, "configuration valid")
 	return err
 }

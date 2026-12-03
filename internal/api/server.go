@@ -59,15 +59,35 @@ func New(h *hub.Hub, known func(string) bool, health func() Health) *Server {
 // name the listen address. A port-less loopback name is also accepted: a
 // rebinding page can never make the browser send a loopback Host.
 func (s *Server) Handler(listen string) (http.Handler, error) {
-	_, port, err := net.SplitHostPort(listen)
+	listenHost, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return nil, fmt.Errorf("api: listen address %q: %w", listen, err)
 	}
 	if port == "" || port == "0" {
 		return nil, fmt.Errorf("api: listen address %q needs a concrete port for the Host check", listen)
 	}
+	hosts := []string{"127.0.0.1", "localhost", "::1"}
+	// Config accepts any loopback IP, such as 127.0.0.2, so clients that
+	// address the service by that IP must pass too, in every form a client
+	// may write it: as configured, canonical, and for an IPv4 address both
+	// plain and IPv4-mapped (dotted and the hex form browsers normalize to).
+	// Only a loopback IP is added, which a rebinding page cannot make the
+	// browser send.
+	if ip := net.ParseIP(listenHost); ip != nil && ip.IsLoopback() {
+		hosts = append(hosts, listenHost, ip.String())
+		if v4 := ip.To4(); v4 != nil {
+			hosts = append(hosts,
+				"::ffff:"+v4.String(),
+				fmt.Sprintf("::ffff:%x:%x", uint16(v4[0])<<8|uint16(v4[1]), uint16(v4[2])<<8|uint16(v4[3])))
+		}
+	}
 	allowed := map[string]bool{}
-	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
+	for _, host := range hosts {
+		// An IPv6 address, IPv4-mapped ones included, is bracketed in a
+		// Host header, with or without the port.
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
 		allowed[host] = true
 		allowed[host+":"+port] = true
 	}
@@ -125,7 +145,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	defer s.hub.Unsubscribe(sub)
 
 	hello, _ := json.Marshal(event.Connection{
-		Schema: event.Schema, Type: "status", State: s.health().State,
+		Schema: event.Schema, Type: event.TypeStatus, State: s.health().State,
 		BootID: s.hub.BootID(), Replayed: info.Replayed, Gap: info.Gap,
 	})
 	if !send(fmt.Sprintf("retry: 500\n\nevent: status\ndata: %s\n\n", hello)) {
@@ -163,9 +183,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				data []byte
 			)
 			if it.Event != nil {
-				kind, data = "message", mustJSON(it.Event)
+				kind, data = event.TypeMessage, mustJSON(it.Event)
 			} else {
-				kind, data = "status", mustJSON(it.Status)
+				kind, data = event.TypeStatus, mustJSON(it.Status)
 			}
 			if !send(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", it.ID, kind, data)) {
 				return

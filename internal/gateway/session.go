@@ -78,18 +78,7 @@ func (s *Session) SocketCreated(requestID, url string) {
 		}
 		return
 	}
-	st, err := NewStream(comp)
-	if err != nil {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return
-		}
-		s.ignored[requestID] = true
-		s.mu.Unlock()
-		s.h.OnDecodeError(requestID, err)
-		return
-	}
+	st := NewStream(comp)
 	done := make(chan struct{})
 	s.mu.Lock()
 	if s.closed {

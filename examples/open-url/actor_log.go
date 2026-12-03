@@ -32,7 +32,6 @@ func newActorLog(handler slog.Handler, capacity int) *actorLog {
 
 func (log *actorLog) Info(message string, args ...any) { log.enqueue(slog.LevelInfo, message, args...) }
 func (log *actorLog) Warn(message string, args ...any) { log.enqueue(slog.LevelWarn, message, args...) }
-func (log *actorLog) Drops() uint64                    { return log.drops.Load() }
 
 func (log *actorLog) enqueue(level slog.Level, message string, args ...any) {
 	record := slog.NewRecord(time.Now(), level, message, 0)

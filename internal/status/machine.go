@@ -3,6 +3,7 @@
 package status
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -21,16 +22,16 @@ const (
 // Degraded and NeedsUser are both guild and overall states. They are
 // untyped so they compare against either type without conversion.
 const (
-	Degraded  = "degraded"
-	NeedsUser = "needs_user"
+	Degraded  = event.StateDegraded
+	NeedsUser = event.StateNeedsUser
 )
 
 type Overall string
 
 const (
-	Starting Overall = "starting"
-	OK       Overall = "ok"
-	Down     Overall = "down"
+	Starting Overall = event.StateStarting
+	OK       Overall = event.StateOK
+	Down     Overall = event.StateDown
 )
 
 const (
@@ -41,8 +42,9 @@ const (
 	downAfter       = 2 * time.Minute
 )
 
+var livenessReason = fmt.Sprintf("no gateway frames for %ds", int(livenessTimeout/time.Second))
+
 type guild struct {
-	id         string
 	socketOpen bool
 	ready      bool
 	everReady  bool
@@ -96,7 +98,7 @@ type Machine struct {
 func New(guildIDs []string, now func() time.Time, onTransition func(event.Status)) *Machine {
 	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now(), reasons: []event.Reason{}}
 	for _, id := range guildIDs {
-		m.guilds[id] = &guild{id: id, reported: Connecting}
+		m.guilds[id] = &guild{reported: Connecting}
 		m.ids = append(m.ids, id)
 	}
 	sort.Strings(m.ids)
@@ -201,6 +203,15 @@ func (m *Machine) tick() (reload []string, transition *event.Status) {
 	allReconnecting := len(m.ids) > 0
 	for _, id := range m.ids {
 		g := m.guilds[id]
+		if g.degraded != "" && g.reloadDue.IsZero() && !g.lastReload.IsZero() && now.Sub(g.lastReload) > livenessTimeout {
+			// The degraded reload has fired (reloadDue is clear) and
+			// brought no READY within livenessTimeout, so recovery failed.
+			// Drop the degraded hold and treat the guild as reconnecting:
+			// it is reloaded again and counts toward Down.
+			g.degraded, g.ready = "", false
+			g.reported = Reconnecting
+			g.reloadDue = now
+		}
 		raw, reason := g.raw(now)
 		if raw == Reconnecting && now.Sub(g.lastFrame) > livenessTimeout && g.reloadDue.IsZero() {
 			// Liveness expired: require a fresh READY/RESUMED and reload.
@@ -262,7 +273,7 @@ func (g *guild) raw(now time.Time) (GuildState, string) {
 		return Connecting, "awaiting first READY"
 	}
 	if now.Sub(g.lastFrame) > livenessTimeout {
-		return Reconnecting, "no gateway frames for 90s"
+		return Reconnecting, livenessReason
 	}
 	return OKGuild, ""
 }
@@ -278,8 +289,8 @@ func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	prev := m.overall
 	m.overall, m.since = next, now
 	return &event.Status{
-		Schema: event.Schema, Type: "status", At: now,
-		State: string(next), Previous: string(prev), Reasons: append([]event.Reason(nil), reasons...), Since: now,
+		Schema: event.Schema, Type: event.TypeStatus, At: now,
+		State: string(next), Previous: string(prev), Reasons: append([]event.Reason{}, reasons...), Since: now,
 	}
 }
 
@@ -302,11 +313,13 @@ func (m *Machine) computeOverall(now time.Time) (Overall, []event.Reason) {
 		anyNotOK = true
 		reasons = append(reasons, event.Reason{GuildID: id, Reason: g.reason})
 	}
-	if !anyReady {
-		return Starting, reasons
-	}
+	// NeedsUser comes before Starting: a condition such as
+	// unsupported_gateway is raised before any READY and never clears.
 	if anyNeedsUser {
 		return NeedsUser, reasons
+	}
+	if !anyReady {
+		return Starting, reasons
 	}
 	if !m.allReconnect.IsZero() && now.Sub(m.allReconnect) >= downAfter {
 		return Down, reasons

@@ -57,8 +57,8 @@ func newLoggedRunner(t *testing.T, cfg *config.Config, log *slog.Logger) (*Runne
 	return r, sub
 }
 
-// capturedRunner is a test Runner whose log is captured at debug level, as
-// JSON, the way `run --debug` writes it.
+// capturedRunner is a test Runner whose log is captured at every level, as
+// JSON, so a test sees any record that could reach the run log.
 func capturedRunner(t *testing.T) (*Runner, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
@@ -215,9 +215,8 @@ func TestGuildDeleteAndUnsupportedSocketNeedUser(t *testing.T) {
 	}
 }
 
-// A socket URL that does not parse comes back from the gateway package as a
-// *url.Error quoting the whole URL, token included. Nothing from the URL may
-// reach the log, while an unsupported encoding is still named there.
+// Nothing from a socket URL that does not parse may reach the log, while an
+// unsupported encoding is still named there.
 func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
 	r, logs := capturedRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
@@ -233,7 +232,7 @@ func TestUnsupportedSocketLogOmitsURL(t *testing.T) {
 			t.Fatalf("log contains %q from the socket URL:\n%s", part, out)
 		}
 	}
-	if !strings.Contains(out, errSocketURL.Error()) {
+	if !strings.Contains(out, gateway.ErrSocketURL.Error()) {
 		t.Fatalf("log does not report the unparsable socket URL:\n%s", out)
 	}
 
@@ -291,19 +290,6 @@ func TestHCaptchaWarningMatchesHost(t *testing.T) {
 		r.RequestSent(win, tt.url)
 		if warned := strings.Contains(logs.String(), "hcaptcha request observed"); warned != tt.warn {
 			t.Errorf("RequestSent(%q) warned = %v, want %v", tt.url, warned, tt.warn)
-		}
-	}
-}
-
-func TestRedactURL(t *testing.T) {
-	for _, tt := range []struct{ raw, want string }{
-		{"https://LEAK-USER:LEAK-PASS@discord.com/login?token=LEAK-QUERY#LEAK-FRAGMENT", "https://discord.com/login"},
-		{"https://discord.com/channels/111/222?", "https://discord.com/channels/111/222"},
-		{"about:blank", "about:blank"},
-		{"https://discord.com/%zz?token=LEAK-QUERY", ""}, // does not parse
-	} {
-		if got := redactURL(tt.raw); got != tt.want {
-			t.Errorf("redactURL(%q) = %q, want %q", tt.raw, got, tt.want)
 		}
 	}
 }
@@ -399,6 +385,35 @@ func TestWindowLostBeforeRegisterIsReopened(t *testing.T) {
 	}
 }
 
+// A window the runner forgets itself, because Chrome said its tab is gone,
+// is reopened once, and Chrome's loss report for it, routed before or after,
+// leaves no lostEarly or forgotten entry behind.
+func TestForgottenWindowLeavesNoStaleLoss(t *testing.T) {
+	for _, reportFirst := range []bool{false, true} {
+		r, g, _ := testRunner(t)
+		win := &browser.Window{SessionID: "s1", Label: "111"}
+		if !r.register(g, win) {
+			t.Fatal("register refused a new window")
+		}
+		if reportFirst {
+			r.WindowLost(win)
+			r.forget(win)
+		} else {
+			r.forget(win)
+			r.WindowLost(win)
+		}
+		r.mu.Lock()
+		lostEarly, forgotten, open := len(r.lostEarly), len(r.forgotten), len(r.bySession)
+		r.mu.Unlock()
+		if lostEarly != 0 || forgotten != 0 || open != 0 {
+			t.Errorf("report first %v: lostEarly %d, forgotten %d, open %d; want none", reportFirst, lostEarly, forgotten, open)
+		}
+		if n := len(r.lost); n != 1 {
+			t.Errorf("report first %v: %d reopens queued, want 1", reportFirst, n)
+		}
+	}
+}
+
 func TestResetWindowsForgetsWindowsAndStaleReopens(t *testing.T) {
 	r, g, _ := testRunner(t)
 	win := &browser.Window{SessionID: "s1", Label: "111"}
@@ -465,6 +480,67 @@ func TestWindowSpacingRunsFromEndOfOpen(t *testing.T) {
 	}
 	if r.lastOpen.Before(returned) {
 		t.Fatalf("after a failed open, spacing runs from %v, before the open returned at %v", r.lastOpen, returned)
+	}
+}
+
+// A guild whose page keeps failing to load waits longer before each reopen,
+// climbing relaunchBackoff's steps on top of windowSpacing, while other
+// pending guilds open in its place; a page that loads starts it over.
+func TestOpenNextBacksOffAPageThatFailsToLoad(t *testing.T) {
+	cfg := testConfig()
+	cfg.Watch = append(cfg.Watch, config.Watch{GuildID: "333", ChannelIDs: []string{"444"}})
+	r, _ := newTestRunner(t, cfg)
+	g := r.guilds["111"]
+	failed := fmt.Errorf("%w: %w", errTabFailed, browser.ErrPageLoad)
+	open := func(err error) func(*guildRun) error {
+		return func(*guildRun) error { return err }
+	}
+
+	for i, step := range relaunchBackoff {
+		r.lastOpen = time.Time{}
+		g.retryAt = time.Time{}
+		pending, err := r.openNext([]string{"111"}, open(failed))
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("failure %d: pending %v, err %v; want the reopen left to WindowLost", i+1, pending, err)
+		}
+		if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+step; got != want {
+			t.Fatalf("failure %d: reopen waits %v, want %v", i+1, got, want)
+		}
+	}
+	r.lastOpen, g.retryAt = time.Time{}, time.Time{}
+	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[len(relaunchBackoff)-1]; got != want {
+		t.Fatalf("past the last step: reopen waits %v, want %v", got, want)
+	}
+
+	// Until it is due, the failing guild is passed over for the next one.
+	r.lastOpen = time.Time{}
+	var opened []string
+	record := func(g *guildRun) error {
+		opened = append(opened, g.guildID)
+		return nil
+	}
+	pending, err := r.openNext([]string{"111", "333"}, record)
+	if err != nil || !slices.Equal(opened, []string{"333"}) || !slices.Equal(pending, []string{"111"}) {
+		t.Fatalf("opened %v, pending %v, err %v; want 333 opened and 111 still waiting", opened, pending, err)
+	}
+	r.lastOpen = time.Time{}
+	if pending, err = r.openNext(pending, record); err != nil || len(opened) != 1 || !slices.Equal(pending, []string{"111"}) {
+		t.Fatalf("opened %v, pending %v, err %v; want 111 to wait", opened, pending, err)
+	}
+
+	r.lastOpen, g.retryAt = time.Time{}, time.Time{}
+	if _, err := r.openNext(pending, record); err != nil || !slices.Equal(opened, []string{"333", "111"}) {
+		t.Fatalf("opened %v, err %v; want 111 opened once due", opened, err)
+	}
+	r.lastOpen = time.Time{}
+	if _, err := r.openNext([]string{"111"}, open(failed)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.retryAt.Sub(r.lastOpen), windowSpacing+relaunchBackoff[0]; got != want {
+		t.Fatalf("after a page that loaded: reopen waits %v, want %v", got, want)
 	}
 }
 

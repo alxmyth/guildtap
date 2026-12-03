@@ -93,7 +93,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Mes
 
 	e := event.Message{
 		Schema:       event.Schema,
-		Type:         "message",
+		Type:         event.TypeMessage,
 		MessageID:    m.ID,
 		CreatedAt:    created,
 		ReceivedAt:   receivedAt.UTC(),
@@ -114,7 +114,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Mes
 	links := linkSet{list: []string{}}
 	links.addAll(m.Content)
 	for _, raw := range m.Embeds {
-		em := event.Embed{Title: raw.Title, URL: raw.URL, Description: raw.Description, Fields: []event.Field{}, Footer: raw.Footer.Text}
+		em := event.Embed{Title: raw.Title, URL: httpOnly(raw.URL), Description: raw.Description, Fields: []event.Field{}, Footer: raw.Footer.Text}
 		links.add(raw.URL)
 		links.addAll(raw.Description)
 		for _, f := range raw.Fields {
@@ -130,7 +130,7 @@ func Message(data json.RawMessage, receivedAt time.Time, names Names) (event.Mes
 		links.add(c.URL)
 	}
 	for _, a := range m.Attachments {
-		e.Attachments = append(e.Attachments, event.Attachment{Filename: a.Filename, URL: a.URL, ContentType: a.ContentType})
+		e.Attachments = append(e.Attachments, event.Attachment{Filename: a.Filename, URL: httpOnly(a.URL), ContentType: a.ContentType})
 		links.add(a.URL)
 	}
 	e.Links = links.list
@@ -189,6 +189,16 @@ func collectLinks(c rawComponent, out *[]event.Link) {
 func isHTTP(u string) bool {
 	lower := strings.ToLower(u)
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// httpOnly returns u if it is an http(s) URL and "" otherwise, so a URL field
+// that keeps its surrounding embed or attachment still never carries another
+// scheme.
+func httpOnly(u string) string {
+	if isHTTP(u) {
+		return u
+	}
+	return ""
 }
 
 type linkSet struct {

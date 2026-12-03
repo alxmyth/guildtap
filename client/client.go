@@ -42,6 +42,22 @@ type (
 	Overflow   = event.Overflow
 )
 
+// Event types delivered in Event.Type, and the overall states found in
+// Status.State and Connection.State; see package event. TypeDisconnected is
+// the SDK's own notice that a connection attempt ended.
+const (
+	TypeMessage      = event.TypeMessage
+	TypeStatus       = event.TypeStatus
+	TypeOverflow     = event.TypeOverflow
+	TypeDisconnected = "disconnected"
+
+	StateStarting  = event.StateStarting
+	StateOK        = event.StateOK
+	StateDegraded  = event.StateDegraded
+	StateNeedsUser = event.StateNeedsUser
+	StateDown      = event.StateDown
+)
+
 // ErrSlowConsumer means the caller's channel had no room. Run stops rather
 // than silently losing an event or blocking capture behind application work.
 var ErrSlowConsumer = errors.New("client: output channel is full")
@@ -49,7 +65,7 @@ var ErrSlowConsumer = errors.New("client: output channel is full")
 // ErrProtocol identifies an incompatible or malformed event stream.
 var ErrProtocol = errors.New("client: invalid event stream")
 
-// Event wraps a decoded wire payload or a synthetic "disconnected" notice.
+// Event wraps a decoded wire payload or a synthetic TypeDisconnected notice.
 // ReceivedAt is local to this SDK process, sampled after a complete SSE frame
 // is read and before JSON decoding and enqueueing. It is not the application's
 // dequeue time or Message.ReceivedAt from the service. In-process duration
@@ -80,7 +96,7 @@ type Options struct {
 	// stops Run with ErrProtocol.
 	MaxEventBytes int
 	// RetryMin and RetryMax bound the reconnect delay, by default 250 ms
-	// and 5 s. Failed attempts double the delay up to RetryMax; the
+	// and the larger of 5 s and RetryMin. Failed attempts double the delay up to RetryMax; the
 	// service's retry hint is clamped to the same range.
 	RetryMin time.Duration
 	RetryMax time.Duration
@@ -129,7 +145,7 @@ func New(opts Options) (*Client, error) {
 		opts.RetryMin = 250 * time.Millisecond
 	}
 	if opts.RetryMax == 0 {
-		opts.RetryMax = 5 * time.Second
+		opts.RetryMax = max(5*time.Second, opts.RetryMin)
 	}
 	if opts.RetryMax < opts.RetryMin {
 		return nil, fmt.Errorf("client: RetryMax must be at least RetryMin")
@@ -163,7 +179,7 @@ func (c *Client) Run(ctx context.Context, out chan<- Event) error {
 		if errors.Is(err, ErrSlowConsumer) {
 			return err
 		}
-		if emitErr := emit(ctx, out, Event{Type: "disconnected", ReceivedAt: time.Now()}); emitErr != nil {
+		if emitErr := emit(ctx, out, Event{Type: TypeDisconnected, ReceivedAt: time.Now()}); emitErr != nil {
 			return emitErr
 		}
 		if errors.Is(err, ErrProtocol) {
@@ -373,27 +389,27 @@ func decode(f frame, connected bool) (*Event, error) {
 		return nil, fmt.Errorf("%w: %s", ErrProtocol, reason)
 	}
 	switch f.kind {
-	case "status":
+	case TypeStatus:
 		if f.id == "" {
 			var wire Connection
-			if json.Unmarshal(f.data, &wire) != nil || wire.Schema != Schema || wire.Type != "status" || wire.State == "" || wire.BootID == "" || wire.Replayed < 0 || connected {
+			if json.Unmarshal(f.data, &wire) != nil || wire.Schema != Schema || wire.Type != TypeStatus || wire.State == "" || wire.BootID == "" || wire.Replayed < 0 || connected {
 				return bad("invalid connection handshake or unsupported schema")
 			}
 			ev.Connection = &wire
 		} else {
 			var st Status
-			if !connected || json.Unmarshal(f.data, &st) != nil || st.Schema != Schema || st.Type != "status" || st.ID != f.id || st.State == "" {
+			if !connected || json.Unmarshal(f.data, &st) != nil || st.Schema != Schema || st.Type != TypeStatus || st.ID != f.id || st.State == "" {
 				return bad("invalid status or unsupported schema")
 			}
 			ev.Status = &st
 		}
-	case "message":
+	case TypeMessage:
 		var msg Message
-		if !connected || json.Unmarshal(f.data, &msg) != nil || msg.Schema != Schema || msg.Type != "message" || msg.ID != f.id || f.id == "" || msg.MessageID == "" {
+		if !connected || json.Unmarshal(f.data, &msg) != nil || msg.Schema != Schema || msg.Type != TypeMessage || msg.ID != f.id || f.id == "" || msg.MessageID == "" {
 			return bad("invalid message or unsupported schema")
 		}
 		ev.Message = &msg
-	case "overflow":
+	case TypeOverflow:
 		var over Overflow
 		if !connected || json.Unmarshal(f.data, &over) != nil {
 			return bad("invalid overflow")

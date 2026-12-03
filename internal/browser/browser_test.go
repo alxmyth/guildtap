@@ -510,6 +510,17 @@ func TestLaunchFake(t *testing.T) {
 	}
 }
 
+func TestExitStatus(t *testing.T) {
+	exited := make(chan struct{})
+	close(exited)
+	if got := (&Chrome{exited: exited}).ExitStatus(); got != "exit status 0" {
+		t.Errorf("clean exit: ExitStatus = %q, want %q", got, "exit status 0")
+	}
+	if got := (&Chrome{exited: exited, exitErr: errors.New("signal: killed")}).ExitStatus(); got != "signal: killed" {
+		t.Errorf("killed: ExitStatus = %q, want %q", got, "signal: killed")
+	}
+}
+
 func TestLaunchExitBeforeDebugPort(t *testing.T) {
 	if _, err := launchFake(t, "exit0"); !errors.Is(err, ErrProfileInUse) {
 		t.Fatalf("err = %v, want ErrProfileInUse", err)

@@ -119,7 +119,7 @@ func writeEvent(output *json.Encoder, ev client.Event) error {
 		metadata["gap"] = ev.Connection.Gap
 		metadata["replayed"] = ev.Connection.Replayed
 	case ev.Message != nil:
-		metadata["type"] = "message"
+		metadata["type"] = client.TypeMessage
 		metadata["id"] = ev.ID
 		metadata["messageId"] = ev.Message.MessageID
 		metadata["guildId"] = ev.Message.Guild.ID
@@ -128,16 +128,16 @@ func writeEvent(output *json.Encoder, ev client.Event) error {
 		metadata["replayed"] = ev.Message.Replayed
 		metadata["matchedRuleCount"] = len(ev.Message.MatchedRules)
 	case ev.Status != nil:
-		metadata["type"] = "status"
+		metadata["type"] = client.TypeStatus
 		metadata["id"] = ev.ID
 		metadata["state"] = ev.Status.State
 		metadata["previous"] = ev.Status.Previous
 		metadata["reasonCount"] = len(ev.Status.Reasons)
 	case ev.Overflow != nil:
-		metadata["type"] = "overflow"
+		metadata["type"] = client.TypeOverflow
 		metadata["lastId"] = ev.Overflow.LastID
-	case ev.Type == "disconnected":
-		metadata["type"] = "disconnected"
+	case ev.Type == client.TypeDisconnected:
+		metadata["type"] = client.TypeDisconnected
 	default:
 		return nil
 	}

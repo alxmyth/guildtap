@@ -86,7 +86,7 @@ func TestReplayMatchingBoot(t *testing.T) {
 		t.Fatalf("info = %+v", info)
 	}
 	items := drain(sub)
-	if len(items) != 2 || items[0].Event.MessageID != "c" || !items[0].Replayed || !items[0].Event.Replayed || items[1].Event.MessageID != "d" {
+	if len(items) != 2 || items[0].Event.MessageID != "c" || !items[0].Event.Replayed || items[1].Event.MessageID != "d" {
 		t.Fatalf("items = %+v", items)
 	}
 	// The buffered copy must stay unmarked.

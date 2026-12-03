@@ -40,7 +40,7 @@ type chrome interface {
 	BringToFront(context.Context, *browser.Window) error
 	Close() error
 	Exited() <-chan struct{}
-	ExitErr() error
+	ExitStatus() string
 }
 
 // Opener owns one warm browser window. A successful first Open fixes its URL
@@ -48,6 +48,7 @@ type chrome interface {
 // A command failure makes the opener unhealthy because navigation may already
 // have happened. Callers must not automatically retry that ambiguous action.
 type Opener struct {
+	browser.NopSink
 	browser chrome
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -111,7 +112,7 @@ func newWithChrome(ctx context.Context, b chrome) (*Opener, error) {
 	go func() {
 		select {
 		case <-b.Exited():
-			o.stop(fmt.Errorf("opener: Chrome exited unexpectedly: %v", b.ExitErr()))
+			o.stop(fmt.Errorf("opener: Chrome exited unexpectedly: %s", b.ExitStatus()))
 		case <-lifetime.Done():
 			o.stop(nil)
 		}
@@ -294,12 +295,8 @@ func (o *Opener) emit(kind string, w *browser.Window, raw string) {
 	}
 }
 
-func (o *Opener) WebSocketCreated(*browser.Window, string, string)               {}
-func (o *Opener) WebSocketFrame(*browser.Window, string, int, []byte, time.Time) {}
-func (o *Opener) WebSocketFrameSent(*browser.Window, string, int, []byte)        {}
-func (o *Opener) WebSocketClosed(*browser.Window, string)                        {}
-func (o *Opener) Navigated(w *browser.Window, raw string)                        { o.emit("navigated", w, raw) }
-func (o *Opener) RequestSent(w *browser.Window, raw string)                      { o.emit("request-sent", w, raw) }
+func (o *Opener) Navigated(w *browser.Window, raw string)   { o.emit("navigated", w, raw) }
+func (o *Opener) RequestSent(w *browser.Window, raw string) { o.emit("request-sent", w, raw) }
 func (o *Opener) WindowLost(w *browser.Window) {
 	if w.Label == windowLabel {
 		o.stop(errors.New("opener: Chrome window was closed, discarded, or crashed; action state is uncertain"))

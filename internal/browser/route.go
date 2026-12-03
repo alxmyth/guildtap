@@ -33,6 +33,19 @@ type Sink interface {
 	WindowLost(w *Window)
 }
 
+// NopSink discards every event. Embed it to handle only some events; pass it
+// as is when nothing is observed, since Run must still drain events or
+// Chrome's command responses stall behind them.
+type NopSink struct{}
+
+func (NopSink) WebSocketCreated(*Window, string, string)               {}
+func (NopSink) WebSocketFrame(*Window, string, int, []byte, time.Time) {}
+func (NopSink) WebSocketFrameSent(*Window, string, int, []byte)        {}
+func (NopSink) WebSocketClosed(*Window, string)                        {}
+func (NopSink) Navigated(*Window, string)                              {}
+func (NopSink) RequestSent(*Window, string)                            {}
+func (NopSink) WindowLost(*Window)                                     {}
+
 // Run routes CDP events to sink until ctx ends or the connection drops. It
 // must be running before any window is opened: the CDP client stops
 // delivering command responses once its event buffer fills.

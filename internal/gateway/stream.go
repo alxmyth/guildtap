@@ -47,13 +47,9 @@ type Stream struct {
 	closing bool
 }
 
-// NewStream starts a decoder goroutine for the given compression.
-func NewStream(comp Compression) (*Stream, error) {
-	switch comp {
-	case CompressionZlib, CompressionZstd:
-	default:
-		return nil, fmt.Errorf("gateway: unsupported compression %q", string(comp))
-	}
+// NewStream starts a decoder goroutine for comp, a compression returned by
+// ParseSocketURL. Any other value ends the stream at once with an error.
+func NewStream(comp Compression) *Stream {
 	pr, pw := io.Pipe()
 	s := &Stream{
 		pr:   pr,
@@ -63,7 +59,7 @@ func NewStream(comp Compression) (*Stream, error) {
 		quit: make(chan struct{}),
 	}
 	go s.run(comp)
-	return s, nil
+	return s
 }
 
 // Payloads yields decoded payloads in order. It is closed when the stream
@@ -130,6 +126,8 @@ func (s *Stream) run(comp Compression) {
 			defer d.Close()
 			r = d
 		}
+	default:
+		err = errors.New("unsupported compression")
 	}
 	if err != nil {
 		s.fail(fmt.Errorf("gateway: init %s decoder: %w", comp, err))
@@ -140,8 +138,11 @@ func (s *Stream) run(comp Compression) {
 	for {
 		var p Payload
 		if err := dec.Decode(&p); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
-				return
+			if errors.Is(err, io.EOF) {
+				// The compressed stream finished on its own. Only Close may end
+				// a stream quietly: otherwise the pipe reader would stay open
+				// with nobody reading it, and the next Push would block forever.
+				err = io.ErrUnexpectedEOF
 			}
 			s.fail(fmt.Errorf("gateway: decode %s stream: %w", comp, err))
 			return

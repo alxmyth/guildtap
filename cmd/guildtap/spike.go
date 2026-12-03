@@ -181,19 +181,12 @@ func (w *spikeWindow) OnDecodeError(id string, err error) {
 	w.out.write(map[string]any{"window": w.label, "event": "decode_error", "requestId": id, "error": err.Error()})
 }
 
-// OnUnsupportedSocket records why a socket cannot be decoded. A socket URL
-// that does not parse arrives as a *url.Error, which quotes the whole URL,
-// query string included, so only the fact that it did not parse is kept. The
-// other errors name only the unsupported encoding or compression.
+// OnUnsupportedSocket records why a socket cannot be decoded. The gateway's
+// errors never quote the socket URL.
 func (w *spikeWindow) OnUnsupportedSocket(id string, err error) {
-	if _, ok := errors.AsType[*url.Error](err); ok {
-		err = errSocketURL
-	}
 	fmt.Printf("[%s] !! unsupported gateway socket %s: %v\n", w.label, id, err)
 	w.out.write(map[string]any{"window": w.label, "event": "unsupported_socket", "requestId": id, "error": err.Error()})
 }
-
-var errSocketURL = errors.New("socket URL does not parse")
 
 // spikeSink fans browser events out to the right window's session.
 type spikeSink struct {
@@ -317,14 +310,9 @@ func (s *spikeSink) Navigated(w *browser.Window, pageURL string) {
 }
 
 // navigationEvidence builds the record and the printed line for a main-frame
-// navigation. The query string and fragment are dropped, as hcaptchaEvidence
-// drops them: Discord's verify, password-reset and OAuth flows put tokens
-// there. The scheme is kept, so about:blank and Chrome's error pages stay
-// recognisable.
+// navigation, with the URL redacted by browser.RedactURL.
 func navigationEvidence(label, pageURL string) (rec map[string]any, line string) {
-	if i := strings.IndexAny(pageURL, "?#"); i >= 0 {
-		pageURL = pageURL[:i]
-	}
+	pageURL = browser.RedactURL(pageURL)
 	rec = map[string]any{"window": label, "event": "navigated", "url": pageURL}
 	return rec, fmt.Sprintf("[%s] navigated: %s", label, pageURL)
 }
@@ -344,7 +332,7 @@ func hcaptchaEvidence(label, rawURL string) (rec map[string]any, line string, ok
 	if err != nil {
 		return nil, "", false
 	}
-	if h := u.Hostname(); h != "hcaptcha.com" && !strings.HasSuffix(h, ".hcaptcha.com") {
+	if !browser.IsHCaptchaHost(u.Hostname()) {
 		return nil, "", false
 	}
 	rec = map[string]any{"window": label, "event": "hcaptcha_request", "host": u.Host, "path": u.Path}
@@ -364,21 +352,17 @@ func truncate(s string, n int) string {
 
 func runSpike(args []string) error {
 	fs := flag.NewFlagSet("spike", flag.ContinueOnError)
-	profile := fs.String("profile", defaultProfileDir(), "Chrome profile directory")
-	port := fs.Int("port", 9223, "Chrome remote debugging port")
-	chromePath := fs.String("chrome", "", "Chrome binary (default: platform default)")
+	browserOptions := browserFlags(fs)
 	outPath := fs.String("out", "spike.jsonl", "JSONL evidence file (appended)")
 	separate := fs.Bool("separate-windows", false, "open each guild in a window of its own instead of as tabs of one window, to compare the layouts")
 	var windows windowFlags
 	fs.Var(&windows, "window", "GUILD_ID/CHANNEL_ID to open and observe (repeatable)")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
-	if *profile == "" {
-		return errNoProfile
+	opts, err := browserOptions()
+	if err != nil {
+		return err
 	}
 	if len(windows) == 0 {
 		return errors.New("at least one --window GUILD_ID/CHANNEL_ID is required")
@@ -393,7 +377,7 @@ func runSpike(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	c, err := browser.Launch(ctx, browser.Options{ChromePath: *chromePath, ProfileDir: *profile, DebugPort: *port})
+	c, err := browser.Launch(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -420,7 +404,7 @@ func runSpike(args []string) error {
 	// enables only Network and Page.
 	version, _ := c.Version(ctx)
 	out.write(map[string]any{"event": "run_started", "windows": []string(windows), "tabs": !*separate,
-		"chrome": version, "profile": *profile, "domainsEnabled": []string{"Network", "Page"}})
+		"chrome": version, "profile": opts.ProfileDir, "domainsEnabled": []string{"Network", "Page"}})
 	fmt.Printf("spike started: chrome=%s tabs=%v windows=%v\n", version, !*separate, windows)
 
 	var all []*spikeWindow
@@ -462,7 +446,7 @@ func runSpike(args []string) error {
 		case <-ctx.Done():
 			return nil
 		case <-c.Exited():
-			return fmt.Errorf("chrome exited: %v", c.ExitErr())
+			return fmt.Errorf("chrome exited: %s", c.ExitStatus())
 		case <-ticker.C:
 			// A lost window drops out at the first summary after it is
 			// marked, rather than reporting zero frames until the spike

@@ -57,6 +57,10 @@ func TestStartingToOK(t *testing.T) {
 	if len(h.trans) != 2 || h.trans[0].State != string(Degraded) || h.trans[0].Previous != string(Starting) || h.trans[1].State != string(OK) {
 		t.Fatalf("transitions = %+v", h.trans)
 	}
+	// Consumers get "reasons":[] for a healthy state, never null.
+	if h.trans[1].Reasons == nil {
+		t.Fatal("ok transition has nil reasons")
+	}
 }
 
 func TestLivenessExpiryRequestsReload(t *testing.T) {
@@ -70,6 +74,10 @@ func TestLivenessExpiryRequestsReload(t *testing.T) {
 	reloads := h.advance(100 * time.Second)
 	if h.guild("g1") != Reconnecting || h.overall() != Degraded {
 		t.Fatalf("guild=%s overall=%s", h.guild("g1"), h.overall())
+	}
+	// The transition names the expiry; later ticks report the reload.
+	if last := h.trans[len(h.trans)-1]; last.State != string(Degraded) || len(last.Reasons) != 1 || last.Reasons[0].Reason != "no gateway frames for 90s" {
+		t.Fatalf("degraded transition = %+v", last)
 	}
 	if len(reloads) != 1 || reloads[0] != "g1" {
 		t.Fatalf("reloads = %v (want exactly one within the 30s cooldown)", reloads)
@@ -117,6 +125,43 @@ func TestSubscriptionLostDegradedWithHold(t *testing.T) {
 	}
 	if h.overall() != OK {
 		t.Fatalf("after 30s stable: %s", h.overall())
+	}
+}
+
+func TestDegradedReloadWithoutReadyKeepsRecovering(t *testing.T) {
+	h := newHarness(t, "g1")
+	h.up("g1")
+	h.m.SubscriptionLost("g1")
+	if r := h.advance(3 * time.Second); len(r) != 1 {
+		t.Fatalf("degraded reload: %v", r)
+	}
+	// The reloaded page never connects.
+	h.m.SocketClosed("g1")
+	if r := h.advance(60 * time.Second); len(r) != 0 {
+		t.Fatalf("reload before liveness expired: %v", r)
+	}
+	if r := h.advance(40 * time.Second); len(r) != 1 {
+		t.Fatalf("a failed degraded reload must be retried: %v", r)
+	}
+	if h.guild("g1") != Reconnecting {
+		t.Fatalf("guild = %s, want reconnecting", h.guild("g1"))
+	}
+	if r := h.advance(2 * time.Minute); len(r) == 0 || h.overall() != Down {
+		t.Fatalf("reloads=%v overall=%s, want more reloads and down", r, h.overall())
+	}
+}
+
+func TestNeedsUserBeforeFirstReady(t *testing.T) {
+	h := newHarness(t, "g1", "g2")
+	h.m.Tick()
+	h.m.NeedsUser("g1", "unsupported_gateway")
+	h.m.NeedsUser("g2", "unsupported_gateway")
+	h.m.Tick()
+	if h.overall() != NeedsUser {
+		t.Fatalf("overall = %s, want needs_user", h.overall())
+	}
+	if len(h.trans) != 1 || h.trans[0].State != NeedsUser || h.trans[0].Previous != string(Starting) {
+		t.Fatalf("transitions = %+v", h.trans)
 	}
 }
 

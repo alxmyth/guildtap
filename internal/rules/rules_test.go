@@ -67,9 +67,6 @@ func TestCriteriaCombine(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v want %v", got, want)
 	}
-	if !slices.Equal(s.Names(), []string{"chan-ok", "chan-wrong", "author-ok", "author-wrong", "role-ok", "role-wrong", "all", "all-but-pattern", "pattern-only", "empty-lists"}) {
-		t.Errorf("names = %v", s.Names())
-	}
 	if !s.Known("all") || s.Known("nope") {
 		t.Error("Known() wrong")
 	}

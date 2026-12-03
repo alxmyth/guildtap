@@ -1,7 +1,7 @@
 # Subscription API
 
 The API listens on `api.listen` (default `127.0.0.1:7777`, loopback only).
-Every request must carry a `Host` header of `127.0.0.1`, `localhost` or `[::1]`, bare or with the listen port; anything else gets `403 forbidden host` (a DNS-rebinding guard).
+Every request must carry a `Host` header of `127.0.0.1`, `localhost`, `[::1]` or the configured loopback listen IP, bare or with the listen port; anything else gets `403 forbidden host` (a DNS-rebinding guard).
 No CORS headers are sent.
 
 There is no API authentication. Local programs that can connect to the listener
@@ -65,9 +65,9 @@ Reconnect with that value as `Last-Event-ID` to replay what was dropped, if it i
 | `guild`, `channel` | `{id, name}` |
 | `author` | `{id, name, bot}` |
 | `content`, `contentText` | Raw Discord markup, and the same with role, user and channel mentions replaced by names |
-| `embeds` | `[{title, url, description, fields: [{name, value}], footer}]` |
+| `embeds` | `[{title, url, description, fields: [{name, value}], footer}]`; `url` is empty unless it is http(s) |
 | `components` | Link buttons with an http(s) URL, flattened: `[{label, url}]` |
-| `attachments` | `[{filename, url, contentType}]` |
+| `attachments` | `[{filename, url, contentType}]`; `url` is empty unless it is http(s) |
 | `links` | Every http(s) URL from the content, embeds, buttons and attachments, deduplicated in first-seen order; other schemes are dropped |
 | `mentions` | `{roles: [{id, name}], everyone}` |
 | `referencedMessage` | `{messageId, content}` of the message replied to, or `null` |
@@ -104,8 +104,8 @@ Overall `state`:
 | State | Meaning |
 |---|---|
 | `down` | Chrome is unreachable, or every guild has been reconnecting for over 2 minutes |
+| `needs_user` | A guild needs a person, for example a watched channel or guild disappeared; reported even before any guild has connected |
 | `starting` | No guild has connected since the process started |
-| `needs_user` | A guild needs a person, for example a watched channel or guild disappeared |
 | `degraded` | Some guild is `connecting`, `reconnecting` or `degraded`; recovery is automatic |
 | `ok` | Every configured guild's gateway session satisfies the readiness/liveness checks |
 

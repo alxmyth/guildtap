@@ -253,6 +253,15 @@ func (c *Chrome) ExitErr() error {
 	}
 }
 
+// ExitStatus describes how Chrome exited, for messages: ExitErr is nil for
+// exit status 0, which would otherwise print as "<nil>".
+func (c *Chrome) ExitStatus() string {
+	if err := c.ExitErr(); err != nil {
+		return err.Error()
+	}
+	return "exit status 0"
+}
+
 // Close disconnects and asks Chrome to quit, killing it after killTimeout.
 // It returns once the process has exited, immediately when it already has.
 func (c *Chrome) Close() error {

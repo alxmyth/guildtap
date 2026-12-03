@@ -75,8 +75,8 @@ func TestActorLogBlockedWriterDoesNotBlockProducersOrClose(t *testing.T) {
 		close(produced)
 	}()
 	actorWait(t, produced, "nonblocking diagnostic enqueue")
-	if log.Drops() != 2 || writer.writes.Load() != 1 {
-		t.Fatalf("drops=%d writes=%d", log.Drops(), writer.writes.Load())
+	if log.drops.Load() != 2 || writer.writes.Load() != 1 {
+		t.Fatalf("drops=%d writes=%d", log.drops.Load(), writer.writes.Load())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -146,7 +146,7 @@ func TestActorLogReportsFailedWritesOnRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := actorLogRecords(t, &writer.buffer)
-	if log.Drops() != 1 || len(records) != 2 || records[0]["msg"] != "diagnostics_dropped" || records[0]["droppedLogs"] != float64(1) || records[1]["msg"] != "recovered" {
-		t.Fatalf("drops=%d records=%+v", log.Drops(), records)
+	if log.drops.Load() != 1 || len(records) != 2 || records[0]["msg"] != "diagnostics_dropped" || records[0]["droppedLogs"] != float64(1) || records[1]["msg"] != "recovered" {
+		t.Fatalf("drops=%d records=%+v", log.drops.Load(), records)
 	}
 }

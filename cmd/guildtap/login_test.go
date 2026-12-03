@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/alxmyth/guildtap/internal/browser"
 	"github.com/alxmyth/guildtap/internal/config"
 )
 
@@ -40,6 +42,41 @@ func TestDefaultProfileAgreesWithConfig(t *testing.T) {
 				t.Fatalf("login default=%q, config default=%q, want %q", got, cfg.Browser.ProfileDir, want)
 			}
 		})
+	}
+}
+
+// login must open the Chrome that run later opens: with no flags, the shared
+// browser flags give the profile and port that run reads from the config.
+func TestBrowserFlagsDefaultToRunsBrowser(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "guildtap.yaml")
+	if err := os.WriteFile(path, []byte(validConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	options := browserFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := options()
+	want := browser.Options{ChromePath: cfg.Browser.ChromePath, ProfileDir: cfg.Browser.ProfileDir, DebugPort: cfg.Browser.DebugPort}
+	if err != nil || got != want {
+		t.Fatalf("defaults = %+v, %v; want run's %+v", got, err, want)
+	}
+
+	fs = flag.NewFlagSet("test", flag.ContinueOnError)
+	options = browserFlags(fs)
+	if err := fs.Parse([]string{"--profile", "/p", "--port", "9333", "--chrome", "/c"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = options()
+	want = browser.Options{ChromePath: "/c", ProfileDir: "/p", DebugPort: 9333}
+	if err != nil || got != want {
+		t.Fatalf("flags = %+v, %v; want %+v", got, err, want)
 	}
 }
 

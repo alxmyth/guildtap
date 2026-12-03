@@ -2,8 +2,6 @@ package runner
 
 import (
 	"encoding/json"
-	"errors"
-	"net/url"
 	"time"
 
 	"github.com/alxmyth/guildtap/internal/api"
@@ -29,6 +27,13 @@ type guildRun struct {
 	// terminal, so a session never outlives its window.
 	window  *browser.Window
 	session *gateway.Session
+
+	// loadFailures counts the guild's opens in a row whose page did not
+	// load, and retryAt is when the next may start. Only the runChrome
+	// goroutine uses them; they are kept across relaunches, which do not
+	// bring the network back.
+	loadFailures int
+	retryAt      time.Time
 }
 
 func (g *guildRun) channelURL() string {
@@ -74,23 +79,13 @@ func (g *guildRun) OnDispatch(d gateway.Dispatch) {
 	}
 }
 
-// OnUnsupportedSocket reports a fixed reason: /health and the status stream
-// carry it, and the error text can name the socket URL.
+// OnUnsupportedSocket reports a fixed reason to /health and the status
+// stream; the log line carries the gateway's error, which never quotes the
+// socket URL.
 func (g *guildRun) OnUnsupportedSocket(id string, err error) {
-	// A URL that does not parse arrives as a *url.Error, which quotes the
-	// whole URL, query string and any token in it included, and its inner
-	// error can quote part of the host. The other errors name only the
-	// unsupported encoding or compression, which is what needs fixing.
-	if _, ok := errors.AsType[*url.Error](err); ok {
-		err = errSocketURL
-	}
 	g.r.log.Error("gateway socket cannot be decoded; reloading will not help", "guild", g.guildID, "requestId", id, "err", err)
 	g.r.machine.NeedsUser(g.guildID, "unsupported_gateway")
 }
-
-// errSocketURL stands in for a socket URL parse error, which would put the
-// URL in the log.
-var errSocketURL = errors.New("socket URL does not parse")
 
 func (g *guildRun) message(d gateway.Dispatch) {
 	var hdr struct {

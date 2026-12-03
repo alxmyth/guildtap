@@ -20,13 +20,11 @@ import (
 
 // Item is one delivered event: exactly one of Event or Status is set.
 type Item struct {
-	Seq      uint64
-	ID       string
-	At       time.Time
-	Replayed bool
-	Rules    []string
-	Event    *event.Message
-	Status   *event.Status
+	Seq    uint64
+	ID     string
+	At     time.Time
+	Event  *event.Message
+	Status *event.Status
 }
 
 // Options configures New. Zero values take the defaults noted.
@@ -69,7 +67,7 @@ type Hub struct {
 
 	mu    sync.Mutex
 	seq   uint64
-	buf   []Item // ring, oldest first after wrap handled by seq ordering
+	buf   []Item // replay buffer in seq order; store trims the oldest from the front
 	seen  map[string]struct{}
 	order []string // dedup LRU order
 	subs  map[*Subscriber]struct{}
@@ -96,7 +94,7 @@ func New(o Options) *Hub {
 		o.Logger = slog.Default()
 	}
 	return &Hub{
-		bootID:    newBootID(o.Now),
+		bootID:    newBootID(),
 		opts:      o,
 		replayCap: max(o.QueueSize-16, 1),
 		seen:      map[string]struct{}{},
@@ -104,13 +102,11 @@ func New(o Options) *Hub {
 	}
 }
 
-// newBootID returns 6 random hex digits, or the low 24 bits of the start
-// time in hex if the random source fails, so IDs still differ across boots.
-func newBootID(now func() time.Time) string {
+// newBootID returns 6 random hex digits. crypto/rand.Read never returns an
+// error since Go 1.24, so there is no fallback.
+func newBootID() string {
 	b := make([]byte, 3)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%06x", now().UnixNano()&0xffffff)
-	}
+	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
@@ -143,7 +139,6 @@ func (h *Hub) PublishMessage(e event.Message) bool {
 	it := h.next()
 	e.ID = it.ID
 	it.Event = &e
-	it.Rules = e.MatchedRules
 	h.store(it)
 	h.fanOut(it)
 	h.mu.Unlock()
@@ -230,7 +225,7 @@ func (s *Subscriber) wants(it Item) bool {
 	if it.Status != nil || s.filter == nil {
 		return true
 	}
-	for _, r := range it.Rules {
+	for _, r := range it.Event.MatchedRules {
 		if s.filter[r] {
 			return true
 		}
@@ -280,7 +275,6 @@ func (h *Hub) replay(s *Subscriber, lastEventID string) ReplayInfo {
 		pending = pending[len(pending)-h.replayCap:]
 	}
 	for _, it := range pending {
-		it.Replayed = true
 		if it.Event != nil {
 			e := *it.Event
 			e.Replayed = true
