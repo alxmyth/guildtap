@@ -175,7 +175,7 @@ func (r *Runner) serve(ctx context.Context, ln net.Listener, handler http.Handle
 }
 
 // runChrome launches Chrome and runs its windows until ctx ends, Chrome or
-// its CDP connection goes away, or a window cannot be opened. It reports
+// its CDP connection goes away, or a tab cannot be created. It reports
 // how long Chrome was up: zero when it did not launch.
 func (r *Runner) runChrome(ctx context.Context) (time.Duration, error) {
 	lctx, cancel := context.WithTimeout(ctx, launchTimeout)
@@ -193,7 +193,7 @@ func (r *Runner) runChrome(ctx context.Context) (time.Duration, error) {
 
 // runWindows opens the windows in chrome and keeps them open, reopening and
 // reloading them as needed, until ctx ends, Chrome or its CDP connection
-// goes away, or a window cannot be opened.
+// goes away, or a tab cannot be created.
 func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 	// Run must be draining events before any window opens. The windows are
 	// forgotten only after Run has returned, so no Sink call can reach a
@@ -225,8 +225,8 @@ func (r *Runner) runWindows(ctx context.Context, chrome *browser.Chrome) error {
 		// waits little, since either ends the open's CDP calls.
 		next, err := r.openNext(pending, open)
 		if err != nil {
-			// Chrome cannot close a single window, so one that failed to
-			// load cannot be replaced: relaunching resets them all.
+			// The tab could not be created, or Chrome no longer answers:
+			// relaunching resets every window.
 			return err
 		}
 		pending = next
@@ -283,12 +283,34 @@ func (r *Runner) openGuildWindow(ctx context.Context, chrome *browser.Chrome, g 
 		return nil // already lost; register queued its reopen
 	}
 	cctx, cancel = context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	if err := chrome.Navigate(cctx, win, g.channelURL()); err != nil {
-		return err
+	err = chrome.Navigate(cctx, win, g.channelURL())
+	cancel()
+	if err == nil {
+		r.log.Info("tab opened", "guild", g.guildID, "url", g.channelURL())
+		return nil
 	}
-	r.log.Info("tab opened", "guild", g.guildID, "url", g.channelURL())
+	if !r.isWindow(g, win) {
+		return nil // lost while navigating; WindowLost queued its reopen
+	}
+	// A page that fails to load (Chrome reports errorText, e.g. while the
+	// network is down) is retried in a fresh tab, leaving Chrome and the
+	// other guilds running: closing the tab makes Chrome report it lost,
+	// and WindowLost queues the reopen. Only a tab that cannot be closed,
+	// which means Chrome no longer answers, ends the session.
+	r.log.Warn("tab failed to load; reopening it", "guild", g.guildID, "err", err)
+	cctx, cancel = context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if cerr := chrome.CloseWindow(cctx, win); cerr != nil {
+		return fmt.Errorf("%w (closing the tab: %v)", err, cerr)
+	}
 	return nil
+}
+
+// isWindow reports whether win is still g's registered window.
+func (r *Runner) isWindow(g *guildRun, win *browser.Window) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return g.window == win
 }
 
 // register makes win the guild's window, with a new gateway session, and

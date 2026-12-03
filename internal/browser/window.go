@@ -106,6 +106,12 @@ func (c *Chrome) Navigate(ctx context.Context, w *Window, url string) error {
 	return nil
 }
 
+// CloseWindow closes the window's page. Chrome then reports the window
+// gone, and Run passes that to Sink.WindowLost as for a tab the user closed.
+func (c *Chrome) CloseWindow(ctx context.Context, w *Window) error {
+	return c.client.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": w.TargetID}, nil)
+}
+
 // Reload reloads the window's page, which opens a fresh gateway socket.
 func (c *Chrome) Reload(ctx context.Context, w *Window) error {
 	return c.client.Call(ctx, w.SessionID, "Page.reload", map[string]any{"ignoreCache": false}, nil)
