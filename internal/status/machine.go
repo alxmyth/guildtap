@@ -103,11 +103,12 @@ type Machine struct {
 }
 
 // New returns a Machine for the given guilds, in the Starting state. Reported
-// times are in UTC, so they do not disclose the host's time zone. onTransition
+// times are in UTC, so they do not disclose the host's time zone. Times are
+// converted only when reported: UTC drops the monotonic reading, without which
+// a wall clock change would expire or stretch timeouts. onTransition
 // may be nil; see Tick for what it may call.
 func New(guildIDs []string, clock func() time.Time, onTransition func(event.Status)) *Machine {
-	now := func() time.Time { return clock().UTC() }
-	m := &Machine{now: now, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: now(), reasons: []event.Reason{}}
+	m := &Machine{now: clock, onTransition: onTransition, guilds: map[string]*guild{}, overall: Starting, since: clock(), reasons: []event.Reason{}}
 	for _, id := range guildIDs {
 		m.guilds[id] = &guild{reported: Connecting}
 		m.ids = append(m.ids, id)
@@ -145,14 +146,14 @@ func (m *Machine) Ready(id string) {
 
 // Frame records a gateway frame received at the given time.
 func (m *Machine) Frame(id string, at time.Time) {
-	m.with(id, func(g *guild) { g.frame(at.UTC()) })
+	m.with(id, func(g *guild) { g.frame(at) })
 }
 
 // HeartbeatACK records a heartbeat acknowledgement, which is also a frame.
 func (m *Machine) HeartbeatACK(id string, at time.Time) {
 	m.with(id, func(g *guild) {
-		g.lastACK = at.UTC()
-		g.frame(at.UTC())
+		g.lastACK = at
+		g.frame(at)
 	})
 }
 
@@ -313,8 +314,8 @@ func (m *Machine) evaluateOverall(now time.Time) *event.Status {
 	prev := m.overall
 	m.overall, m.since = next, now
 	return &event.Status{
-		Schema: event.Schema, Type: event.TypeStatus, At: now,
-		State: string(next), Previous: string(prev), Reasons: append([]event.Reason{}, reasons...), Since: now,
+		Schema: event.Schema, Type: event.TypeStatus, At: now.UTC(),
+		State: string(next), Previous: string(prev), Reasons: append([]event.Reason{}, reasons...), Since: now.UTC(),
 	}
 }
 
@@ -360,9 +361,9 @@ func (m *Machine) Snapshot() Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	reasons := append([]event.Reason{}, m.reasons...)
-	s := Snapshot{Overall: m.overall, Since: m.since, Reasons: reasons, Guilds: map[string]GuildSnapshot{}}
+	s := Snapshot{Overall: m.overall, Since: m.since.UTC(), Reasons: reasons, Guilds: map[string]GuildSnapshot{}}
 	for id, g := range m.guilds {
-		s.Guilds[id] = GuildSnapshot{State: g.reported, Reason: g.reason, LastFrame: g.lastFrame, LastHeartbeatACK: g.lastACK}
+		s.Guilds[id] = GuildSnapshot{State: g.reported, Reason: g.reason, LastFrame: g.lastFrame.UTC(), LastHeartbeatACK: g.lastACK.UTC()}
 	}
 	return s
 }

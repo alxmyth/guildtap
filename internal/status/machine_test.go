@@ -203,6 +203,26 @@ func TestTimesAreUTC(t *testing.T) {
 	}
 }
 
+// Without the monotonic reading, a wall clock change would move every timeout.
+func TestStoredTimesKeepMonotonicReading(t *testing.T) {
+	m := New([]string{"g1"}, time.Now, nil)
+	m.SocketOpened("g1")
+	m.Ready("g1")
+	m.HeartbeatACK("g1", time.Now())
+	m.Tick()
+	g := m.guilds["g1"]
+	m.SubscriptionLost("g1")
+	reloadDue := g.reloadDue
+	for name, at := range map[string]time.Time{
+		"since": m.since, "lastFrame": g.lastFrame, "lastACK": g.lastACK,
+		"livenessSince": g.livenessSince, "rawOKSince": g.rawOKSince, "reloadDue": reloadDue,
+	} {
+		if at == at.Round(0) { // Round(0) only strips the monotonic reading
+			t.Errorf("%s = %s has no monotonic reading", name, at)
+		}
+	}
+}
+
 func TestNeedsUserBeforeFirstReady(t *testing.T) {
 	h := newHarness(t, "g1", "g2")
 	h.m.Tick()
