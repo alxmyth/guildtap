@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/alxmyth/guildtap/event"
@@ -78,6 +77,10 @@ type Event struct {
 	Connection *Connection
 	Overflow   *Overflow
 	ReceivedAt time.Time
+	// Err is why the attempt ended, set only for TypeDisconnected. It is
+	// io.EOF when the service ended the stream. Its text can contain the
+	// request URL.
+	Err error `json:"-"`
 }
 
 // Options configures New. Zero values select the defaults.
@@ -95,9 +98,10 @@ type Options struct {
 	// MaxEventBytes bounds one SSE frame, by default 1 MiB. A larger frame
 	// stops Run with ErrProtocol.
 	MaxEventBytes int
-	// RetryMin and RetryMax bound the reconnect delay, by default 250 ms
-	// and the larger of 5 s and RetryMin. Failed attempts double the delay up to RetryMax; the
-	// service's retry hint is clamped to the same range.
+	// RetryMin and RetryMax bound the reconnect delay, by default 250 ms and
+	// 5 s; a default gives way to the other limit when only that one is set.
+	// Failed attempts double the delay up to RetryMax, and the service's
+	// retry hint is clamped to the same range.
 	RetryMin time.Duration
 	RetryMax time.Duration
 	// IdleTimeout drops a connection that has received no bytes, heartbeats
@@ -123,12 +127,12 @@ func New(opts Options) (*Client, error) {
 	}
 	u, err := url.Parse(opts.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Fragment != "" {
-		return nil, fmt.Errorf("client: URL must be an absolute HTTP(S) URL without a fragment")
+		return nil, errors.New("client: URL must be an absolute HTTP(S) URL without a fragment")
 	}
 	if len(opts.Rules) > 0 {
 		for _, rule := range opts.Rules {
 			if rule == "" || strings.Contains(rule, ",") {
-				return nil, fmt.Errorf("client: rule names must be nonempty and contain no comma")
+				return nil, errors.New("client: rule names must be nonempty and contain no comma")
 			}
 		}
 		q := u.Query()
@@ -136,19 +140,22 @@ func New(opts Options) (*Client, error) {
 		u.RawQuery = q.Encode()
 	}
 	if opts.MaxEventBytes < 0 || opts.RetryMin < 0 || opts.RetryMax < 0 || opts.IdleTimeout < 0 {
-		return nil, fmt.Errorf("client: size and duration limits must be nonnegative")
+		return nil, errors.New("client: size and duration limits must be nonnegative")
 	}
 	if opts.MaxEventBytes == 0 {
 		opts.MaxEventBytes = 1 << 20
 	}
 	if opts.RetryMin == 0 {
 		opts.RetryMin = 250 * time.Millisecond
+		if opts.RetryMax > 0 {
+			opts.RetryMin = min(opts.RetryMin, opts.RetryMax)
+		}
 	}
 	if opts.RetryMax == 0 {
 		opts.RetryMax = max(5*time.Second, opts.RetryMin)
 	}
 	if opts.RetryMax < opts.RetryMin {
-		return nil, fmt.Errorf("client: RetryMax must be at least RetryMin")
+		return nil, errors.New("client: RetryMax must be at least RetryMin")
 	}
 	if opts.IdleTimeout == 0 {
 		opts.IdleTimeout = 45 * time.Second
@@ -161,12 +168,13 @@ func New(opts Options) (*Client, error) {
 }
 
 // Run reconnects until ctx is canceled or delivery/protocol validation fails.
-// Give out a bounded buffer and consume it promptly. Run never closes out.
-// Reconnection resumes after the last event successfully enqueued in this Run;
-// applications must independently decide whether replayed messages are actionable.
+// out must be buffered, because Run never waits for room in it: receive from it
+// promptly. Run never closes out. Reconnection resumes after the last event
+// successfully enqueued in this Run, or from the point the last connection
+// started when it delivered none; applications must independently decide whether replayed messages are actionable.
 func (c *Client) Run(ctx context.Context, out chan<- Event) error {
-	if out == nil {
-		return fmt.Errorf("client: output channel must not be nil")
+	if cap(out) == 0 {
+		return errors.New("client: output channel must be buffered")
 	}
 	cursor := ""
 	retry := c.retryMin
@@ -179,7 +187,7 @@ func (c *Client) Run(ctx context.Context, out chan<- Event) error {
 		if errors.Is(err, ErrSlowConsumer) {
 			return err
 		}
-		if emitErr := emit(ctx, out, Event{Type: TypeDisconnected, ReceivedAt: time.Now()}); emitErr != nil {
+		if emitErr := emit(ctx, out, Event{Type: TypeDisconnected, ReceivedAt: time.Now(), Err: err}); emitErr != nil {
 			return emitErr
 		}
 		if errors.Is(err, ErrProtocol) {
@@ -215,46 +223,34 @@ func emit(ctx context.Context, out chan<- Event, ev Event) error {
 	}
 }
 
+var errIdle = errors.New("client: no data received within IdleTimeout")
+
 // activityReader counts received bytes, including heartbeat comments, as stream
-// activity. The watchdog also covers connections that never return HTTP headers.
+// activity.
 type activityReader struct {
 	io.Reader
-	last    *atomic.Int64
-	started time.Time
+	watchdog *time.Timer
+	idle     time.Duration
 }
 
 func (r activityReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if n > 0 {
-		r.last.Store(int64(time.Since(r.started)))
+		r.watchdog.Reset(r.idle)
 	}
 	return n, err
 }
 
-func (c *Client) consume(parent context.Context, out chan<- Event, cursor *string, retry *time.Duration) (bool, error) {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	var last atomic.Int64
-	started := time.Now()
-	watchDone := make(chan struct{})
-	defer close(watchDone)
-	go func() {
-		timer := time.NewTimer(c.idleTimeout)
-		defer timer.Stop()
-		for {
-			select {
-			case <-watchDone:
-				return
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				remaining := c.idleTimeout - (time.Since(started) - time.Duration(last.Load()))
-				if remaining <= 0 {
-					cancel()
-					return
-				}
-				timer.Reset(remaining)
-			}
+func (c *Client) consume(parent context.Context, out chan<- Event, cursor *string, retry *time.Duration) (connected bool, err error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	// The watchdog also covers connections that never return HTTP headers.
+	watchdog := time.AfterFunc(c.idleTimeout, func() { cancel(errIdle) })
+	defer watchdog.Stop()
+	defer func() {
+		// Report the timeout, not the read error it caused.
+		if context.Cause(ctx) == errIdle && !errors.Is(err, ErrProtocol) && !errors.Is(err, ErrSlowConsumer) {
+			err = errIdle
 		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
@@ -270,6 +266,7 @@ func (c *Client) consume(parent context.Context, out chan<- Event, cursor *strin
 	if err != nil {
 		return false, err
 	}
+	// A custom RoundTripper may not end a body read when ctx is canceled.
 	stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
 	defer stopClose()
 	defer resp.Body.Close()
@@ -283,8 +280,7 @@ func (c *Client) consume(parent context.Context, out chan<- Event, cursor *strin
 	if err != nil || mediaType != "text/event-stream" {
 		return false, fmt.Errorf("%w: expected text/event-stream", ErrProtocol)
 	}
-	reader := bufio.NewReader(activityReader{Reader: resp.Body, last: &last, started: started})
-	var connected bool
+	reader := bufio.NewReader(activityReader{Reader: resp.Body, watchdog: watchdog, idle: c.idleTimeout})
 	for {
 		f, err := readFrame(reader, c.maxEventBytes, func(ms uint64) {
 			*retry = c.retryDelay(ms)
@@ -304,6 +300,12 @@ func (c *Client) consume(parent context.Context, out chan<- Event, cursor *strin
 		}
 		if ev.Connection != nil {
 			connected = true
+			// Start from the newest event, so that a connection that then
+			// receives nothing still resumes where it began. Pending
+			// replayed events are older and move the cursor themselves.
+			if ev.Connection.Replayed == 0 && ev.Connection.Cursor != "" {
+				*cursor = ev.Connection.Cursor
+			}
 		}
 		if f.id != "" {
 			*cursor = f.id
@@ -385,34 +387,52 @@ func readFrame(r *bufio.Reader, limit int, onRetry func(uint64)) (frame, error) 
 
 func decode(f frame, connected bool) (*Event, error) {
 	ev := &Event{ID: f.id, Type: f.kind, ReceivedAt: time.Now()}
-	bad := func(reason string) (*Event, error) {
-		return nil, fmt.Errorf("%w: %s", ErrProtocol, reason)
+	// check tells a service of another schema version from a malformed
+	// payload. A type mismatch still leaves the schema field decoded, so it
+	// does not hide a version difference.
+	check := func(err error, schema int, valid bool) error {
+		var syntax *json.SyntaxError
+		switch {
+		case errors.As(err, &syntax):
+			return fmt.Errorf("%w: %s payload is not valid JSON", ErrProtocol, f.kind)
+		case schema != Schema:
+			return fmt.Errorf("%w: %s schema is %d, this client supports %d", ErrProtocol, f.kind, schema, Schema)
+		case err != nil || !valid:
+			return fmt.Errorf("%w: invalid %s", ErrProtocol, f.kind)
+		}
+		return nil
 	}
 	switch f.kind {
 	case TypeStatus:
 		if f.id == "" {
 			var wire Connection
-			if json.Unmarshal(f.data, &wire) != nil || wire.Schema != Schema || wire.Type != TypeStatus || wire.State == "" || wire.BootID == "" || wire.Replayed < 0 || connected {
-				return bad("invalid connection handshake or unsupported schema")
+			err := json.Unmarshal(f.data, &wire)
+			valid := !connected && wire.Type == TypeStatus && wire.State != "" && wire.BootID != "" && wire.Replayed >= 0
+			if err := check(err, wire.Schema, valid); err != nil {
+				return nil, err
 			}
 			ev.Connection = &wire
 		} else {
 			var st Status
-			if !connected || json.Unmarshal(f.data, &st) != nil || st.Schema != Schema || st.Type != TypeStatus || st.ID != f.id || st.State == "" {
-				return bad("invalid status or unsupported schema")
+			err := json.Unmarshal(f.data, &st)
+			valid := connected && st.Type == TypeStatus && st.ID == f.id && st.State != ""
+			if err := check(err, st.Schema, valid); err != nil {
+				return nil, err
 			}
 			ev.Status = &st
 		}
 	case TypeMessage:
 		var msg Message
-		if !connected || json.Unmarshal(f.data, &msg) != nil || msg.Schema != Schema || msg.Type != TypeMessage || msg.ID != f.id || f.id == "" || msg.MessageID == "" {
-			return bad("invalid message or unsupported schema")
+		err := json.Unmarshal(f.data, &msg)
+		valid := connected && msg.Type == TypeMessage && msg.ID == f.id && f.id != "" && msg.MessageID != ""
+		if err := check(err, msg.Schema, valid); err != nil {
+			return nil, err
 		}
 		ev.Message = &msg
 	case TypeOverflow:
 		var over Overflow
-		if !connected || json.Unmarshal(f.data, &over) != nil {
-			return bad("invalid overflow")
+		if err := json.Unmarshal(f.data, &over); err != nil || !connected {
+			return nil, fmt.Errorf("%w: invalid overflow", ErrProtocol)
 		}
 		ev.Overflow = &over
 	default:

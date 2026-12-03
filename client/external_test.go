@@ -23,17 +23,24 @@ func TestExternalModuleSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := strings.Fields(string(moduleFile))
-	if len(fields) < 2 || fields[0] != "module" {
-		t.Fatal("module directive not found")
+	var modulePath, goVersion string
+	for line := range strings.Lines(string(moduleFile)) {
+		if path, ok := strings.CutPrefix(line, "module "); ok {
+			modulePath = strings.TrimSpace(path)
+		}
+		if version, ok := strings.CutPrefix(line, "go "); ok {
+			goVersion = strings.TrimSpace(version)
+		}
 	}
-	modulePath := fields[1]
+	if modulePath == "" || goVersion == "" {
+		t.Fatal("go.mod has no module or go directive")
+	}
 	fixture, err := os.ReadFile(filepath.Join(clientDir, "testdata", "external", "consumer_test.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	manifest := fmt.Sprintf("module subscription-consumer\n\ngo 1.27.1\n\nrequire %s v0.0.0\nreplace %s => %q\n", modulePath, modulePath, root)
+	manifest := fmt.Sprintf("module subscription-consumer\n\ngo %s\n\nrequire %s v0.0.0\nreplace %s => %q\n", goVersion, modulePath, modulePath, root)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}
