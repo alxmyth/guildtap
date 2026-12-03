@@ -77,11 +77,7 @@ func parseActOptions(args []string) (actOptions, error) {
 	if o.port < 1 || o.port > 65535 || o.port == config.DefaultDebugPort {
 		return o, fmt.Errorf("open-url: --port must be in 1-65535 and differ from the default capture port %d", config.DefaultDebugPort)
 	}
-	if o.profile == "~" {
-		o.profile = home
-	} else if strings.HasPrefix(o.profile, "~/") {
-		o.profile = filepath.Join(home, o.profile[2:])
-	}
+	o.profile = statepaths.ExpandHome(o.profile, home)
 	if strings.TrimSpace(o.profile) == "" {
 		return o, errors.New("open-url: --profile cannot be empty")
 	}
