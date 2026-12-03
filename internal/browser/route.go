@@ -9,7 +9,7 @@ import (
 	"github.com/alxmyth/guildtap/internal/cdp"
 )
 
-// Sink receives the page events the watcher needs. Methods are called from
+// Sink receives the page events a capture needs. Methods are called from
 // the Run goroutine in arrival order and must not call back into Chrome.
 type Sink interface {
 	WebSocketCreated(w *Window, requestID, url string)

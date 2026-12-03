@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -458,6 +459,14 @@ func TestProfileInUseGuard(t *testing.T) {
 	if err := checkProfileFree(context.Background(), dir); !errors.Is(err, ErrProfileInUse) {
 		t.Fatalf("err = %v, want ErrProfileInUse", err)
 	}
+	// Text that is not a port number must not choose the host probed.
+	for _, bad := range []string{"80@127.0.0.1:" + port, "x", "0", "65536"} {
+		os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(bad+"\n/devtools/browser/abc\n"), 0o600)
+		if err := checkProfileFree(context.Background(), dir); err != nil {
+			t.Errorf("DevToolsActivePort naming %q: %v, want it ignored", bad, err)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(port+"\n/devtools/browser/abc\n"), 0o600)
 	srv.Close()
 	if err := checkProfileFree(context.Background(), dir); err != nil {
 		t.Fatalf("stale DevToolsActivePort must not block: %v", err)
@@ -622,8 +631,8 @@ func TestLaunchPortInUse(t *testing.T) {
 
 func TestLaunchBadPath(t *testing.T) {
 	_, err := Launch(context.Background(), Options{ChromePath: "/nonexistent/chrome", ProfileDir: t.TempDir(), DebugPort: freePort(t)})
-	if !errors.Is(err, ErrStart) {
-		t.Fatalf("err = %v, want ErrStart", err)
+	if !errors.Is(err, ErrStart) || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrStart wrapping the missing file", err)
 	}
 }
 
