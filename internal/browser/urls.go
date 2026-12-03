@@ -15,7 +15,9 @@ const redactedURL = "(redacted URL)"
 // replaced whole, as is one that does not parse, because there is no telling
 // where a credential in it would be; about:blank, which every window opens
 // at, is the exception. A path with an @ may embed another URL's userinfo
-// and is dropped, except for Discord's /channels/@me.
+// and is dropped. The @ of /channels/@me, Discord's own page for a signed-in
+// user outside any server, is literal and not a credential, and seeing that
+// page in a log shows that a window is not on its watched channel.
 func RedactURL(raw string) string {
 	if raw == "about:blank" {
 		return raw

@@ -13,6 +13,7 @@ func TestRedactURL(t *testing.T) {
 		{"https://discord.com/a%2Fb", "https://discord.com/a%2Fb"},
 		// The path may embed another URL's userinfo.
 		{"https://example.com/https://LEAK-USER:LEAK-PASS@discord.com/x", "https://example.com"},
+		{"https://discord.com/channels/@me/https://LEAK-USER:LEAK-PASS@discord.com/x", "https://discord.com"},
 		{"https://example.com/LEAK-USER%40discord.com/x", "https://example.com"},
 		// No scheme and host, so there is no telling what the text holds.
 		{"https:LEAK-USER:LEAK-PASS@discord.com/x", "(redacted URL)"},
