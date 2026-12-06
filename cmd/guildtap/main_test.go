@@ -69,3 +69,20 @@ func TestHelpAndExitStatus(t *testing.T) {
 		}
 	}
 }
+
+// Usage lists spike under the diagnostics heading, apart from the everyday
+// commands, because it saves full message contents to disk.
+func TestUsageListsDiagnosticsApart(t *testing.T) {
+	var b bytes.Buffer
+	usage(&b)
+	everyday, diag, ok := strings.Cut(b.String(), "\ndiagnostics")
+	if !ok {
+		t.Fatalf("usage has no diagnostics heading:\n%s", b.String())
+	}
+	if strings.Contains(everyday, "spike") || !strings.Contains(diag, "\n  spike ") {
+		t.Errorf("spike is not listed under diagnostics only:\n%s", b.String())
+	}
+	if !strings.Contains(everyday, "\n  run ") {
+		t.Errorf("run is missing from the everyday commands:\n%s", b.String())
+	}
+}
