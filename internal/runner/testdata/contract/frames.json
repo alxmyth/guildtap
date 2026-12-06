@@ -1,0 +1,116 @@
+[
+  {"op": 10, "s": null, "t": null, "d": {"heartbeat_interval": 41250}},
+  {"op": 0, "s": 1, "t": "READY", "d": {
+    "v": 9,
+    "session_id": "synthetic-session",
+    "user": {"id": "999999999999999999", "username": "fixture-viewer"},
+    "guilds": [{
+      "id": "111111111111111111",
+      "properties": {"name": "Fixture Guild"},
+      "channels": [
+        {"id": "222222222222222222", "name": "general", "type": 0},
+        {"id": "333333333333333333", "name": "elsewhere", "type": 0}
+      ],
+      "roles": [
+        {"id": "444444444444444444", "name": "Maintainers"},
+        {"id": "111111111111111111", "name": "@everyone"}
+      ]
+    }]
+  }},
+  {"op": 11, "s": null, "t": null, "d": null},
+  {"op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000101",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "555555555555555555", "username": "fixture-author", "global_name": "Fixture Author", "bot": false},
+    "content": "<@&444444444444444444> <@666666666666666666> release 1.2 is ready in <#222222222222222222> and <#777777777777777777>",
+    "mentions": [{"id": "666666666666666666", "username": "sample-user", "global_name": "Sample User"}],
+    "mention_roles": ["444444444444444444"],
+    "mention_everyone": false,
+    "embeds": [], "components": [], "attachments": []
+  }},
+  {"op": 0, "s": 3, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000102",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "888888888888888888", "username": "build-bot", "bot": true},
+    "content": "",
+    "mentions": [], "mention_roles": [], "mention_everyone": false,
+    "embeds": [{
+      "type": "rich",
+      "title": "Release build finished",
+      "url": "https://example.com/builds/42?ref=a%2Bb&step=s1",
+      "description": "Notes at https://docs.example.com/notes/42.",
+      "color": 5763719,
+      "fields": [
+        {"name": "Status", "value": "passed", "inline": true},
+        {"name": "Log", "value": "https://example.com/logs/42", "inline": false}
+      ],
+      "footer": {"text": "fixture pipeline"}
+    }],
+    "components": [], "attachments": []
+  }},
+  {"op": 0, "s": 4, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000103",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "555555555555555555", "username": "fixture-author"},
+    "content": "Documentation updated",
+    "mentions": [], "mention_roles": [], "mention_everyone": false,
+    "embeds": [],
+    "components": [{"type": 1, "components": [
+      {"type": 2, "style": 5, "label": "Open docs", "url": "https://example.com/docs/start"},
+      {"type": 2, "style": 1, "label": "Acknowledge", "custom_id": "fixture-ack"},
+      {"type": 2, "style": 5, "label": "Bad scheme", "url": "javascript:void(0)"}
+    ]}],
+    "attachments": []
+  }},
+  {"op": 0, "s": 5, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000104",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "555555555555555555", "username": "fixture-author"},
+    "content": "Release notes attached",
+    "mentions": [], "mention_roles": [], "mention_everyone": false,
+    "embeds": [], "components": [],
+    "attachments": [{
+      "id": "1290000000000000200",
+      "filename": "notes.txt",
+      "size": 42,
+      "url": "https://cdn.example.invalid/attachments/notes.txt?ex=1",
+      "proxy_url": "https://media.example.invalid/attachments/notes.txt",
+      "content_type": "text/plain"
+    }]
+  }},
+  {"op": 0, "s": 6, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000105",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "666666666666666666", "username": "sample-user", "global_name": "Sample User"},
+    "content": "Thanks, the release works for me",
+    "mentions": [{"id": "555555555555555555", "username": "fixture-author"}],
+    "mention_roles": [], "mention_everyone": false,
+    "embeds": [], "components": [], "attachments": [],
+    "type": 19,
+    "message_reference": {"guild_id": "111111111111111111", "channel_id": "222222222222222222", "message_id": "1290000000000000101"},
+    "referenced_message": {"id": "1290000000000000101", "channel_id": "222222222222222222", "content": "earlier note"}
+  }},
+  {"op": 0, "s": 7, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000106",
+    "channel_id": "333333333333333333",
+    "guild_id": "111111111111111111",
+    "author": {"id": "555555555555555555", "username": "fixture-author"},
+    "content": "release in a channel nobody watches",
+    "mentions": [], "mention_roles": [], "mention_everyone": false,
+    "embeds": [], "components": [], "attachments": []
+  }},
+  {"op": 0, "s": 8, "t": "MESSAGE_CREATE", "d": {
+    "id": "1290000000000000107",
+    "channel_id": "222222222222222222",
+    "guild_id": "111111111111111111",
+    "author": {"id": "555555555555555555", "username": "fixture-author"},
+    "content": "hello there, nothing to see",
+    "mentions": [], "mention_roles": [], "mention_everyone": false,
+    "embeds": [], "components": [], "attachments": []
+  }}
+]
