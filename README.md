@@ -32,8 +32,9 @@ display that data or what action to take.
 
 Run Guildtap on **macOS with Google Chrome**. It is developed and tested on
 macOS, and CI runs only there. `install-agent` writes a launchd agent, so it
-works only on macOS. The other commands have default Chrome paths for Linux and
-Windows, but they are untested and unsupported there. The service keeps a
+works only on macOS. Elsewhere, `login`, `run` and `spike` fall back to
+`google-chrome` on `PATH`, or Chrome's usual folder on Windows, but they are
+untested and unsupported there. The service keeps a
 dedicated Chrome window open with one tab per server, up to four servers. Keep
 the Mac awake to reduce capture interruptions. Building from source requires
 **Go 1.27.1 or later**.

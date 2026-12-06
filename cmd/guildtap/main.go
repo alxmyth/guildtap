@@ -25,7 +25,7 @@ var commands = map[string]command{
 	"install-agent": {"write the launchd agent that keeps run running (macOS)", runInstallAgent},
 	"login":         {"open Chrome to log in to Discord by hand", runLogin},
 	"run":           {"watch the configured channels and serve the API", runRun},
-	"spike":         {"record what the gateway sends to spike.jsonl", runSpike},
+	"spike":         {"record what the gateway sends to spike.jsonl or --out", runSpike},
 	"version":       {"print the version", runVersion},
 }
 
