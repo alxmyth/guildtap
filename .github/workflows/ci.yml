@@ -2,14 +2,17 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+# A newer push supersedes a pull request's run, but every commit on main keeps
+# its own result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -32,6 +35,21 @@ jobs:
           test -z "$unformatted"
       - name: go mod tidy
         run: go mod tidy -diff
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: go test -race -count=1 -timeout 9m ./...
+
+  # Separate, so that a newly published advisory does not hide test results.
+  vulnerabilities:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The newest 1.27 patch release, which users building from source get
+      # too; go.mod's version is only the minimum.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+      # Dependabot does not update this version; bump it by hand.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
