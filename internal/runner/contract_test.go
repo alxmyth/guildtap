@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,9 +27,12 @@ import (
 var updateGolden = flag.Bool("update", false, "rewrite testdata/contract/expected-events.json")
 
 const (
-	contractGuild    = "111111111111111111"
-	contractChannel  = "222222222222222222"
-	contractMessages = 6 // frames.json's MESSAGE_CREATEs in the watched channel
+	contractGuild   = "111111111111111111"
+	contractChannel = "222222222222222222"
+	// contractSentinel is the last message of frames.json. Every published
+	// event before it is compared with the golden file, so a message added
+	// to the fixture, or one that should have been filtered, cannot be missed.
+	contractSentinel = "1290000000000000199"
 )
 
 // TestGatewayFramesToSSEContract feeds synthetic gateway payloads, compressed
@@ -67,19 +71,33 @@ func TestGatewayFramesToSSEContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /events: %s", resp.Status)
 	}
-	events := make(chan sseFrame, 32)
-	go readSSE(resp.Body, events)
+	events, stop := make(chan sseFrame, 32), make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		readSSE(resp.Body, events, stop)
+	}()
+	// The reader stops sending, the body closes, and the reader goroutine is
+	// gone before the test ends.
+	t.Cleanup(func() {
+		close(stop)
+		resp.Body.Close()
+		<-readerDone
+	})
 	// The handshake status frame shows the subscription exists before any
 	// message is published, so none can be missed.
 	if f := nextFrame(t, events); f.event != "status" || f.id != "" {
 		t.Fatalf("first frame = %+v, want the connection status", f)
 	}
 
-	payloads := readFramesFixture(t)
+	payloads, watched := readFramesFixture(t)
+	if len(watched) == 0 || watched[len(watched)-1] != contractSentinel {
+		t.Fatalf("frames.json must end with the watched sentinel message %s; watched = %v", contractSentinel, watched)
+	}
+	start := time.Now()
 	win := &browser.Window{SessionID: "contract-session", Label: contractGuild}
 	if !r.register(r.guilds[contractGuild], win) {
 		t.Fatal("register refused the window")
@@ -89,14 +107,27 @@ func TestGatewayFramesToSSEContract(t *testing.T) {
 		r.WebSocketFrame(win, "ws1", 2, f, time.Now())
 	}
 
-	var got []any
-	lastSeq := uint64(0)
-	for len(got) < contractMessages {
+	var (
+		got     []any
+		gotIDs  []string
+		lastSeq uint64
+	)
+	for {
 		f := nextFrame(t, events)
 		if f.event != "message" {
 			continue // status transitions depend on timing, not on the frames
 		}
-		got = append(got, normalizeVolatile(t, f, h.BootID(), &lastSeq))
+		m := normalizeVolatile(t, f, h.BootID(), &lastSeq, start)
+		id, _ := m["messageId"].(string)
+		if id == contractSentinel {
+			break
+		}
+		got, gotIDs = append(got, m), append(gotIDs, id)
+	}
+	// Checked before the golden comparison so that -update cannot record a
+	// leaked or missing message either.
+	if want := watched[:len(watched)-1]; !slices.Equal(gotIDs, want) {
+		t.Fatalf("published messages before the sentinel = %v, want the watched fixture messages %v", gotIDs, want)
 	}
 
 	golden := filepath.Join("testdata", "contract", "expected-events.json")
@@ -133,8 +164,9 @@ func indentJSON(t *testing.T, v any) []byte {
 }
 
 // readFramesFixture returns each gateway payload of frames.json compacted to
-// one line, as the gateway sends it.
-func readFramesFixture(t *testing.T) []string {
+// one line, as the gateway sends it, and the IDs of its MESSAGE_CREATEs in
+// the watched channel, in order.
+func readFramesFixture(t *testing.T) (payloads, watched []string) {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "contract", "frames.json"))
 	if err != nil {
@@ -144,22 +176,34 @@ func readFramesFixture(t *testing.T) []string {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		t.Fatal(err)
 	}
-	out := make([]string, len(raw))
-	for i, p := range raw {
+	for _, p := range raw {
 		var buf bytes.Buffer
 		if err := json.Compact(&buf, p); err != nil {
 			t.Fatal(err)
 		}
-		out[i] = buf.String()
+		payloads = append(payloads, buf.String())
+		var msg struct {
+			T string `json:"t"`
+			D struct {
+				ID        string `json:"id"`
+				ChannelID string `json:"channel_id"`
+			} `json:"d"`
+		}
+		if err := json.Unmarshal(p, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.T == "MESSAGE_CREATE" && msg.D.ChannelID == contractChannel {
+			watched = append(watched, msg.D.ID)
+		}
 	}
-	return out
+	return payloads, watched
 }
 
 // normalizeVolatile checks the per-run fields of a message event and replaces
 // them with placeholders: the cursor must carry this hub's boot ID and grow,
-// receivedAt must parse, and latencyMs must be positive (the fixture IDs date
-// from 2024).
-func normalizeVolatile(t *testing.T, f sseFrame, bootID string, lastSeq *uint64) map[string]any {
+// receivedAt must fall between start and now, and latencyMs must be the
+// milliseconds from createdAt to receivedAt.
+func normalizeVolatile(t *testing.T, f sseFrame, bootID string, lastSeq *uint64, start time.Time) map[string]any {
 	t.Helper()
 	var m map[string]any
 	if err := json.Unmarshal([]byte(f.data), &m); err != nil {
@@ -170,22 +214,34 @@ func normalizeVolatile(t *testing.T, f sseFrame, bootID string, lastSeq *uint64)
 		t.Fatalf("cursor %q (data id %v) after sequence %d, boot %s", f.id, m["id"], *lastSeq, bootID)
 	}
 	*lastSeq = seq
-	if s, _ := m["receivedAt"].(string); s == "" {
-		t.Fatalf("receivedAt = %v", m["receivedAt"])
-	} else if _, err := time.Parse(time.RFC3339Nano, s); err != nil {
-		t.Fatalf("receivedAt: %v", err)
+	received := parseTime(t, m, "receivedAt")
+	created := parseTime(t, m, "createdAt")
+	// Parsed times carry no monotonic reading, so these compare wall clocks.
+	if now := time.Now(); received.Before(start.Round(0)) || received.After(now.Round(0)) {
+		t.Fatalf("receivedAt %s outside the test's run [%s, %s]", received, start, now)
 	}
-	if l, _ := m["latencyMs"].(float64); l <= 0 {
-		t.Fatalf("latencyMs = %v", m["latencyMs"])
+	if l, ok := m["latencyMs"].(float64); !ok || int64(l) != received.Sub(created).Milliseconds() {
+		t.Fatalf("latencyMs = %v, want receivedAt - createdAt = %d", m["latencyMs"], received.Sub(created).Milliseconds())
 	}
 	m["id"], m["receivedAt"], m["latencyMs"] = "CURSOR", "RECEIVED_AT", "LATENCY_MS"
 	return m
 }
 
+func parseTime(t *testing.T, m map[string]any, key string) time.Time {
+	t.Helper()
+	s, _ := m[key].(string)
+	at, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatalf("%s = %v: %v", key, m[key], err)
+	}
+	return at
+}
+
 type sseFrame struct{ id, event, data string }
 
-// readSSE sends each event frame of an SSE body until the body ends.
-func readSSE(body io.Reader, out chan<- sseFrame) {
+// readSSE sends each event frame of an SSE body until the body ends or stop
+// is closed.
+func readSSE(body io.Reader, out chan<- sseFrame, stop <-chan struct{}) {
 	defer close(out)
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -195,7 +251,11 @@ func readSSE(body io.Reader, out chan<- sseFrame) {
 		switch {
 		case line == "":
 			if cur != (sseFrame{}) {
-				out <- cur
+				select {
+				case out <- cur:
+				case <-stop:
+					return
+				}
 				cur = sseFrame{}
 			}
 		case strings.HasPrefix(line, "id: "):
