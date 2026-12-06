@@ -43,7 +43,7 @@ are always included. Guildtap expands `~/` in `profileDir` and `eventsFile`.
 | `login` | Open the capture profile at Discord's login page |
 | `check-config` | Validate the configuration and exit |
 | `install-agent` | Write the macOS launch agent (see [background setup](#run-in-the-background-on-macos)) |
-| `spike` | Diagnose capture. Pass `--window GUILD_ID/CHANNEL_ID` for each target. Appends to `spike.jsonl` in the current directory, or to `--out PATH`. `--separate-windows` opens each server in its own window instead of a tab, to compare the layouts. |
+| `spike` | Developer diagnostic for capture. It saves full message contents to disk (see below). Pass `--window GUILD_ID/CHANNEL_ID` for each target. Appends to `spike.jsonl` in the current directory, or to `--out PATH`. `--separate-windows` opens each server in its own window instead of a tab, to compare the layouts. |
 | `version` | Print the version |
 
 `login` and `spike` take `--profile`, `--chrome` and `--port` (default 9223). If

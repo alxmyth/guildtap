@@ -25,9 +25,13 @@ var commands = map[string]command{
 	"install-agent": {"write the launchd agent that keeps run running (macOS)", runInstallAgent},
 	"login":         {"open Chrome to log in to Discord by hand", runLogin},
 	"run":           {"watch the configured channels and serve the API", runRun},
-	"spike":         {"diagnose capture: record what the gateway sends to a file", runSpike},
+	"spike":         {"record what the gateway sends to spike.jsonl or --out", runSpike},
 	"version":       {"print the version", runVersion},
 }
+
+// diagnostics names the developer commands, which usage lists apart from the
+// everyday ones because they save message contents to disk.
+var diagnostics = map[string]bool{"spike": true}
 
 // errUsage marks a bad command line that parseFlags has already reported.
 var errUsage = errors.New("usage error")
@@ -74,9 +78,18 @@ func version() string {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: guildtap <command> [flags]")
+	names := slices.Sorted(maps.Keys(commands))
 	fmt.Fprintln(w, "commands:")
-	for _, name := range slices.Sorted(maps.Keys(commands)) {
-		fmt.Fprintf(w, "  %-13s  %s\n", name, commands[name].summary)
+	for _, name := range names {
+		if !diagnostics[name] {
+			fmt.Fprintf(w, "  %-13s  %s\n", name, commands[name].summary)
+		}
+	}
+	fmt.Fprintln(w, "diagnostics, for developers (they save full message contents to disk):")
+	for _, name := range names {
+		if diagnostics[name] {
+			fmt.Fprintf(w, "  %-13s  %s\n", name, commands[name].summary)
+		}
 	}
 	fmt.Fprintln(w, "guildtap <command> -h lists a command's flags.")
 }
