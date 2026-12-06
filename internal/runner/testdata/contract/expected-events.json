@@ -1,0 +1,268 @@
+[
+  {
+    "attachments": [],
+    "author": {
+      "bot": false,
+      "id": "555555555555555555",
+      "name": "Fixture Author"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [],
+    "content": "<@&444444444444444444> <@666666666666666666> release 1.2 is ready in <#222222222222222222> and <#777777777777777777>",
+    "contentText": "@Maintainers @Sample User release 1.2 is ready in #general and <#777777777777777777>",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [],
+    "matchedRules": [
+      "release-notes",
+      "maintainers"
+    ],
+    "mentions": {
+      "everyone": false,
+      "roles": [
+        {
+          "id": "444444444444444444",
+          "name": "Maintainers"
+        }
+      ]
+    },
+    "messageId": "1290000000000000101",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": null,
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  },
+  {
+    "attachments": [],
+    "author": {
+      "bot": true,
+      "id": "888888888888888888",
+      "name": "build-bot"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [],
+    "content": "",
+    "contentText": "",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [
+      {
+        "description": "Notes at https://docs.example.com/notes/42.",
+        "fields": [
+          {
+            "name": "Status",
+            "value": "passed"
+          },
+          {
+            "name": "Log",
+            "value": "https://example.com/logs/42"
+          }
+        ],
+        "footer": "fixture pipeline",
+        "title": "Release build finished",
+        "url": "https://example.com/builds/42?ref=a%2Bb&step=s1"
+      }
+    ],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [
+      "https://example.com/builds/42?ref=a%2Bb&step=s1",
+      "https://docs.example.com/notes/42",
+      "https://example.com/logs/42"
+    ],
+    "matchedRules": [
+      "release-notes",
+      "build-bot"
+    ],
+    "mentions": {
+      "everyone": false,
+      "roles": []
+    },
+    "messageId": "1290000000000000102",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": null,
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  },
+  {
+    "attachments": [],
+    "author": {
+      "bot": false,
+      "id": "555555555555555555",
+      "name": "fixture-author"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [
+      {
+        "label": "Open docs",
+        "url": "https://example.com/docs/start"
+      }
+    ],
+    "content": "Documentation updated",
+    "contentText": "Documentation updated",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [
+      "https://example.com/docs/start"
+    ],
+    "matchedRules": [
+      "docs-buttons"
+    ],
+    "mentions": {
+      "everyone": false,
+      "roles": []
+    },
+    "messageId": "1290000000000000103",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": null,
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  },
+  {
+    "attachments": [
+      {
+        "contentType": "text/plain",
+        "filename": "notes.txt",
+        "url": "https://cdn.example.invalid/attachments/notes.txt?ex=1"
+      }
+    ],
+    "author": {
+      "bot": false,
+      "id": "555555555555555555",
+      "name": "fixture-author"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [],
+    "content": "Release notes attached",
+    "contentText": "Release notes attached",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [
+      "https://cdn.example.invalid/attachments/notes.txt?ex=1"
+    ],
+    "matchedRules": [
+      "release-notes"
+    ],
+    "mentions": {
+      "everyone": false,
+      "roles": []
+    },
+    "messageId": "1290000000000000104",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": null,
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  },
+  {
+    "attachments": [],
+    "author": {
+      "bot": false,
+      "id": "666666666666666666",
+      "name": "Sample User"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [],
+    "content": "Thanks, the release works for me",
+    "contentText": "Thanks, the release works for me",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [],
+    "matchedRules": [
+      "release-notes"
+    ],
+    "mentions": {
+      "everyone": false,
+      "roles": []
+    },
+    "messageId": "1290000000000000105",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": {
+      "content": "earlier note",
+      "messageId": "1290000000000000101"
+    },
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  },
+  {
+    "attachments": [],
+    "author": {
+      "bot": false,
+      "id": "555555555555555555",
+      "name": "fixture-author"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "general"
+    },
+    "components": [],
+    "content": "hello there, nothing to see",
+    "contentText": "hello there, nothing to see",
+    "createdAt": "2024-09-29T17:19:27.041Z",
+    "embeds": [],
+    "guild": {
+      "id": "111111111111111111",
+      "name": "Fixture Guild"
+    },
+    "id": "CURSOR",
+    "latencyMs": "LATENCY_MS",
+    "links": [],
+    "matchedRules": [],
+    "mentions": {
+      "everyone": false,
+      "roles": []
+    },
+    "messageId": "1290000000000000107",
+    "receivedAt": "RECEIVED_AT",
+    "referencedMessage": null,
+    "replayed": false,
+    "schema": 1,
+    "type": "message"
+  }
+]
