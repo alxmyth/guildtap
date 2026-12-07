@@ -1,0 +1,71 @@
+name: Release
+
+# Pushing a version tag publishes a release. See docs/releasing.md.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          fail() { echo "::error::$TAG $1"; exit 1; }
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] ||
+            fail "is not a semantic version such as v1.2.3"
+          # checkout can store an annotated tag as a lightweight one; fetch it as it is.
+          git fetch --quiet --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] || fail "is not an annotated tag"
+          git merge-base --is-ancestor "$TAG" origin/main || fail "is not on main"
+          grep -q "^## \[${TAG#v}\]" CHANGELOG.md || fail "has no section in CHANGELOG.md"
+
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the GitHub release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          awk -v v="${TAG#v}" '
+            /^## / { on = index($0, "## [" v "]") == 1; next }
+            /^\[[^]]+\]: / { next }
+            on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "::error::CHANGELOG.md has no notes for $TAG"; exit 1; }
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
+      # Fetching the version through the module mirror also lists it on pkg.go.dev.
+      - name: Fetch the version through the Go module mirror
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          module=$(awk '$1 == "module" { print $2; exit }' go.mod)
+          for i in 1 2 3 4 5; do
+            curl -fsS "https://proxy.golang.org/$module/@v/$TAG.info" && exit 0
+            sleep 30
+          done
+          echo "::warning::The Go module mirror has not fetched $TAG yet; run: GOPROXY=https://proxy.golang.org go list -m $module@$TAG"
