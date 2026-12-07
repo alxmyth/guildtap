@@ -8,6 +8,11 @@
   Turn new Discord messages into events your own tools can use.
 </p>
 
+<p align="center">
+  <a href="https://github.com/alxmyth/guildtap/actions/workflows/ci.yml"><img src="https://github.com/alxmyth/guildtap/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pkg.go.dev/github.com/alxmyth/guildtap"><img src="https://pkg.go.dev/badge/github.com/alxmyth/guildtap.svg" alt="Go Reference"></a>
+</p>
+
 Guildtap turns Discord channels you already have access to into a feed for your
 own tools, even when you’re a regular server member. It uses a Discord user
 account signed in to Chrome, not a bot (see the [warning](#check-the-fit)), and
@@ -159,6 +164,7 @@ and links as untrusted input.
   together.
 - [Delivery measurements](docs/performance.md) for the local benchmark and its
   scope.
+- [Changelog](CHANGELOG.md) and [how releases are published](docs/releasing.md).
 - [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md).
 
 ## License
