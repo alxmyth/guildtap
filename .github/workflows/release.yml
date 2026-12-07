@@ -20,15 +20,21 @@ jobs:
       - name: Check the tag
         env:
           TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           fail() { echo "::error::$TAG $1"; exit 1; }
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] ||
-            fail "is not a semantic version such as v1.2.3"
-          # checkout can store an annotated tag as a lightweight one; fetch it as it is.
-          git fetch --quiet --force origin "refs/tags/$TAG:refs/tags/$TAG"
-          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] || fail "is not an annotated tag"
-          git merge-base --is-ancestor "$TAG" origin/main || fail "is not on main"
-          grep -q "^## \[${TAG#v}\]" CHANGELOG.md || fail "has no section in CHANGELOG.md"
+          # Semantic versioning's rules, which the Go module mirror also applies.
+          num='(0|[1-9][0-9]*)'
+          id="($num|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          [[ "$TAG" =~ ^v$num\.$num\.$num(-$id(\.$id)*)?$ ]] ||
+            fail "is not a semantic version such as v1.2.3 or v1.2.3-rc.1"
+          # checkout can store an annotated tag as a lightweight one, so ask GitHub.
+          [ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)" = tag ] ||
+            fail "is not an annotated tag"
+          git merge-base --is-ancestor HEAD origin/main || fail "is not on main"
+          awk -v v="${TAG#v}" 'index($0, "## [" v "]") == 1 { found = 1 } END { exit !found }' CHANGELOG.md ||
+            fail "has no section in CHANGELOG.md"
 
   ci:
     needs: check-tag
