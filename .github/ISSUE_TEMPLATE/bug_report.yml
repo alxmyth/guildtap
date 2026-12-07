@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in Guildtap does not work as documented.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste captured events, `spike` output, logs, configuration files or Chrome profile data.** They can contain private messages, Discord IDs and session data, and this issue is public. Describe the problem with made-up values instead.
+
+        Report a security problem privately instead: see [SECURITY.md](https://github.com/alxmyth/guildtap/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Guildtap version
+      description: The output of `guildtap version`.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: macOS and Chrome versions
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: Steps, with made-up IDs and message text.
