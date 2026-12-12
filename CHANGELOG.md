@@ -7,6 +7,12 @@ for how a version is published.
 
 ## [Unreleased]
 
+### Security
+
+- Require golang.org/x/net v0.65.0, past GO-2026-7051 and GO-2026-7052.
+  Guildtap does not call the affected code, but programs that import its
+  packages no longer pull in the vulnerable version.
+
 ## [0.1.0] - 2026-12-06
 
 The first public release. Guildtap runs on macOS with Google Chrome.
