@@ -55,6 +55,7 @@ func TestHelpAndExitStatus(t *testing.T) {
 		{[]string{"nonsense"}, 2, "", `unknown command "nonsense"`},
 		{[]string{"run", "--nonsense"}, 2, "", ""},
 		{[]string{"version", "extra"}, 2, "", ""},
+		{[]string{"spike"}, 2, "", ""}, // --window is required
 		{[]string{"check-config", "--config", "/does/not/exist.yaml"}, 1, "", "error: "},
 	} {
 		var out, errOut bytes.Buffer

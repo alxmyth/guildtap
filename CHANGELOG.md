@@ -7,6 +7,11 @@ for how a version is published.
 
 ## [Unreleased]
 
+### Fixed
+
+- `guildtap spike` without `--window` now exits with status 2, like other
+  usage errors, and prints its usage.
+
 ### Security
 
 - Require golang.org/x/net v0.65.0, past GO-2026-7051 and GO-2026-7052.
