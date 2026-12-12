@@ -8,3 +8,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # go.mod pins golang.org/x/net, an indirect dependency, above the version
+    # gorilla/websocket asks for, so it must be kept up to date too.
+    allow:
+      - dependency-type: all
