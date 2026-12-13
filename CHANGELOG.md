@@ -7,6 +7,8 @@ for how a version is published.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
 ### Fixed
 
 - `guildtap spike` without `--window` now exits with status 2, like other
@@ -37,5 +39,6 @@ The first public release. Guildtap runs on macOS with Google Chrome.
   `run` running) and `version`, plus the `spike` diagnostic for developers.
 - The `subscribe` and `open-url` examples.
 
-[Unreleased]: https://github.com/alxmyth/guildtap/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/alxmyth/guildtap/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/alxmyth/guildtap/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/alxmyth/guildtap/releases/tag/v0.1.0
