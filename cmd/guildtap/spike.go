@@ -422,12 +422,15 @@ func runSpike(args []string) error {
 	if ok, err := parseFlags(fs, args); !ok {
 		return err
 	}
+	if len(windows) == 0 {
+		err := fmt.Errorf("%w: spike: at least one --window GUILD_ID/CHANNEL_ID is required", errUsage)
+		fmt.Fprintln(fs.Output(), err)
+		fs.Usage()
+		return err
+	}
 	opts, err := browserOptions()
 	if err != nil {
 		return err
-	}
-	if len(windows) == 0 {
-		return errors.New("at least one --window GUILD_ID/CHANNEL_ID is required")
 	}
 	f, err := openEvidence(*outPath)
 	if err != nil {
